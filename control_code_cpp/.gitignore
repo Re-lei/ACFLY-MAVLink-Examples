@@ -1,0 +1,49 @@
+# CMake / Ninja / C++ 构建产物、自动生成的协议头文件与本地测试目录
+build/
+generated/
+tests/
+out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+cmake_install.cmake
+CTestTestfile.cmake
+DartConfiguration.tcl
+Testing/
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+compile_commands.json
+
+# 编译中间文件与二进制产物
+*.obj
+*.o
+*.d
+*.a
+*.lib
+*.so
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# 运行日志与仿真记录
+*.log
+*.csv
+flightsim-evidence-*/
+
+# 编辑器 / IDE / 操作系统临时文件
+.vscode/
+.vs/
+.idea/
+*.suo
+*.user
+*.sln.docstates
+*.swp
+*.swo
+*~
+Thumbs.db
+.DS_Store
