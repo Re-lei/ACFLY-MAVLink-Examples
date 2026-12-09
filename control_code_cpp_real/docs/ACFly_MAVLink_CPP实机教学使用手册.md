@@ -1,270 +1,223 @@
 # ACFly MAVLink C++ 实机控制使用说明
 
-本代码基于 RK3566 通过串口直连 ACFly 飞控，使用 C++17 实现室内自主飞行控制。
+本代码基于 RK3566 通过串口直连 ACFly 飞控，实现室内自主飞行控制。
 
 ## 一、文件说明
 
-`control_code_cpp_real` 工程中日常需要关注的文件如下（底层通信位于 `mavlink_link.*`，独立入口位于 `example/acfly_*.cpp`，通常无需修改）：
+`control_code_cpp_real` 目录：
 
 | 文件 | 可修改的配置内容 | 何时修改 |
 | :--- | :--- | :--- |
-| `include/acfly_flight.hpp`<br>`src/acfly_flight.cpp` | 围栏、到位容差、轨迹加减速等默认控制参数 | 调默认参数时修改 |
-| `include/acfly_missions.hpp`<br>`src/acfly_missions.cpp` | 无人机飞行航线与各任务默认参数 | 改航线或新增任务时修改 |
+| `include/acfly_flight.hpp`<br>`src/acfly_flight.cpp` | 围栏、到位容差、轨迹加减速等默认控制配置 | 调默认参数时修改 |
+| `include/acfly_missions.hpp`<br>`src/acfly_missions.cpp` | 无人机飞行航线与任务默认参数 | 改航线或新增任务时修改 |
 | `src/main_controller.cpp` | 统一主控任务分发入口（`acfly_main`） | 新增任务名时修改 |
 
 ## 二、环境配置与运行
 
 ### 1. 硬件与依赖检查
 
-1. 串口连接：将机载板串口（默认 `/dev/ttyS0`）接 ACFly 飞控对应串口（`TX-RX`、`RX-TX`、`GND` 共地，3.3V TTL），波特率（默认 `921600`）与地面站串口配置保持一致。
+1. 串口连接：将机载板串口接 ACFly 飞控对应串口，波特率与地面站串口配置保持一致。
 2. 定位模块：室内飞行前确认光流或视觉定位输出正常。
    MicoVio 的安装正方向在机头左侧，光流朝向因厂商而异，可以先手飞定点模式确认定位稳定，再运行程序。
 3. 串口权限与编译依赖：
 ```bash
 sudo usermod -aG dialout "$USER"
-sudo fuser -v /dev/ttyS0 || true
 sudo apt update
 sudo apt install -y build-essential cmake ninja-build
 ```
-4. 准备 MAVLink 2.0 头文件：
-   确认工程目录下存在 `generated/mavlink/acfly/mavlink.h`，或编译时通过 `-DMAVLINK_DIR=...` 指定头文件路径。
-
-### 2. 编译与启动程序
-
-进入 `control_code_cpp_real` 目录执行编译与运行：
-
+4. 准备 MAVLink 2.0 头文件（`generated/mavlink/acfly/mavlink.h`）并编译：
 ```bash
-# 第一步：编译工程
 cd ~/control_code_cpp_real
 chmod +x build.sh
 ./build.sh
+```
 
-# 第二步：启动程序（默认 1m × 1m 转向方框）
+### 2. 启动程序
+
+2.1：运行程序
+进入 `control_code_cpp_real` 目录执行：
+
+```bash
 ./build/acfly_square_flight_yaw
 ```
 
-`build/` 下同时生成了以下程序，可按需直接运行（或通过 `./build/acfly_main --task <任务名>` 调用）：
+其余内置程序也可直接运行（或通过 `./build/acfly_main --task <任务名>` 调用）：
 
 ```bash
-./build/acfly_telemetry_check       # 拆桨只读遥测诊断（不解锁、不发控制指令）
-./build/acfly_takeoff_land          # 自动起降（起飞 1.0m，悬停 3.0s 后降落）
-./build/acfly_forward_1m            # 沿初始机头前飞 1.0m 后降落
-./build/acfly_square_flight         # 1m × 1m 平移方框（机头保持初始朝向）
-./build/acfly_square_flight_yaw     # 1m × 1m 转向方框（顶点原地转向 + 直飞）
+./build/acfly_telemetry_check       # 拆桨遥测诊断
+./build/acfly_takeoff_land          # 自动起降
+./build/acfly_forward_1m            # 前飞 1m 降落
+./build/acfly_square_flight         # 1m × 1m 平移方框
 ```
 
-需要临时修改参数时，直接通过命令行传入：
-
+2.2：临时调整参数
 ```bash
-# 1. 修改起飞高度、航线边长、巡航速度
+# 1. 修改起飞高度、航线长度、巡航速度
 ./build/acfly_square_flight_yaw --alt 1.0 --side 1.2 --speed 0.30
 
 # 2. 更改串口和波特率
 ./build/acfly_square_flight_yaw --connect /dev/ttyUSB0 --baud 921600
 
-# 3. 逆时针绕行，或回到原点后不执行第 4 次回正转向
+# 3. 更改绕行方向或关闭最后一次回正转向
 ./build/acfly_square_flight_yaw --square-dir left --no-final-turn
-
-# 4. 关闭 CSV 日志 / 查看全部参数
-./build/acfly_square_flight_yaw --no-log
-./build/acfly_square_flight_yaw --help
 ```
 
 ### 3. 遥控器操作步骤
 
-1. 飞机平放于空旷地面，保持上锁，遥控器切到非 OFFBOARD 模式（如定点模式），再运行程序。
-2. 看终端输出 `[STAGE] 进入阶段: WAIT | 等待遥控器切入 OFFBOARD` 和 `[STATE] phase=WAIT ... odom=OK`，确认坐标稳定、没有跳变。
-3. 将遥控器模式开关切到 OFFBOARD。程序确认进入 OFFBOARD 且定位有效后，会自动锁存初始航向、请求解锁，并按顺序起飞、执行航线和降落上锁。
-4. 飞行中发现异常，直接把模式开关拨离 OFFBOARD，或者拨动遥控器任意摇杆切出任务模式。程序会在 20ms 内检测到模式变化并立即停止发指令。
+1. 飞机平放于空旷地面，保持上锁，遥控器切到定点模式，运行
+```bash
+./build/acfly_square_flight_yaw
+```
+2. 终端输出 `[STAGE] 进入阶段: WAIT | 等待遥控器切入 OFFBOARD` 和 `[STATE] phase=WAIT ... odom=OK`，确认坐标稳定、没有跳变。
+3. 将遥控器模式开关切到 OFFBOARD。程序确认进入 OFFBOARD 且定位有效后，会自动请求解锁，并完成设定程序。
+4. 飞行中发现异常，直接把模式开关拨离 OFFBOARD，或者拨动遥控器任意摇杆切出任务模式接管飞机。
 
 ## 三、任务编写示例
 
-自定义任务通过 `execute_flight_session()` 管理连接、日志和中断降落，并在任务函数内按顺序调用 `FlightActionRunner` 的飞行动作。
-
-### 1. 默认任务（1m × 1m 转向方框）
-
-默认 1m × 1m 顺时针转向方框任务的核心代码如下：
+### 1. 矩形任务（1m × 1m 方框）
 
 ```cpp
 #include "acfly_missions.hpp"
 
 int my_square_yaw_mission(FlightActionRunner& flight) {
-    // 地面预热 0x0DC7，等待切入 OFFBOARD 并解锁
+    // 地面预热，等待切入 OFFBOARD 并解锁
     if (auto st = flight.wait_offboard_and_arm(); st != ActionStatus::OK)
         return flight.finish_on_status(st);
 
-    // 原地锁 XY 起飞 1.0m，到位后锁存相对系原点 (0, 0, 0)
+    // 原地锁 XY 起飞
     if (auto st = flight.takeoff(1.0, 30.0, true); st != ActionStatus::OK)
         return flight.finish_on_status(st);
 
     // 沿起飞坐标系顺时针飞方框，回原点后回正航向
     const double speed = 0.30;
     const double yaw_tol = 5.0;
-    const double yaw_rate = 0.45;  // rad/s (约 25.8°/s)
+    const double yaw_rate = 0.45;
 
     if (auto st = flight.fly_to_rel(1.0,  0.0, 0.0, speed, 25.0, "边1"); st != ActionStatus::OK)
         return flight.finish_on_status(st);
-    if (auto st = flight.rotate_at_rel(1.0,  0.0, 0.0,  90.0, yaw_tol, yaw_rate, 0.0, 15.0, "转向1"); st != ActionStatus::OK)
+    if (auto st = flight.rotate_at_rel(1.0,  0.0, 0.0,  90.0, yaw_tol, yaw_rate); st != ActionStatus::OK)
         return flight.finish_on_status(st);
 
     if (auto st = flight.fly_to_rel(1.0, -1.0, 0.0, speed, 25.0, "边2"); st != ActionStatus::OK)
         return flight.finish_on_status(st);
-    if (auto st = flight.rotate_at_rel(1.0, -1.0, 0.0, 180.0, yaw_tol, yaw_rate, 0.0, 15.0, "转向2"); st != ActionStatus::OK)
+    if (auto st = flight.rotate_at_rel(1.0, -1.0, 0.0, 180.0, yaw_tol, yaw_rate); st != ActionStatus::OK)
         return flight.finish_on_status(st);
 
     if (auto st = flight.fly_to_rel(0.0, -1.0, 0.0, speed, 25.0, "边3"); st != ActionStatus::OK)
         return flight.finish_on_status(st);
-    if (auto st = flight.rotate_at_rel(0.0, -1.0, 0.0, 270.0, yaw_tol, yaw_rate, 0.0, 15.0, "转向3"); st != ActionStatus::OK)
+    if (auto st = flight.rotate_at_rel(0.0, -1.0, 0.0, 270.0, yaw_tol, yaw_rate); st != ActionStatus::OK)
         return flight.finish_on_status(st);
 
     if (auto st = flight.fly_to_rel(0.0,  0.0, 0.0, speed, 25.0, "边4"); st != ActionStatus::OK)
         return flight.finish_on_status(st);
-    if (auto st = flight.rotate_at_rel(0.0,  0.0, 0.0,   0.0, yaw_tol, yaw_rate, 0.0, 15.0, "转向4回正"); st != ActionStatus::OK)
+    if (auto st = flight.rotate_at_rel(0.0,  0.0, 0.0,   0.0, yaw_tol, yaw_rate); st != ActionStatus::OK)
         return flight.finish_on_status(st);
 
     // 切入 AUTO.LAND 并等待触地上锁
-    return flight.land("请求 AUTO.LAND 原地降落", "已触地并自动上锁，任务完成");
+    return flight.land();
 }
 ```
 
-### 2. 其他航线写法
+### 2. 航线写法解释
 
-起飞后前飞 1m、悬停 2 秒并降落（替换上面中间的航段代码）：
-
+起飞 1m
 ```cpp
-if (auto st = flight.fly_to_rel(1.0, 0.0, 0.0, 0.30, 25.0, "前飞1m"); st != ActionStatus::OK)
-    return flight.finish_on_status(st);
-if (auto st = flight.hover_rel(1.0, 0.0, 0.0, 2.0, "悬停2秒"); st != ActionStatus::OK)
-    return flight.finish_on_status(st);
+flight.takeoff(1.0);
 ```
-
-起飞 1m 后前飞 1m、原地右转 90°、沿新机头方向再前飞 1m 后降落：
-
+前进 1m
 ```cpp
-if (auto st = flight.fly_to_rel(1.0, 0.0, 0.0, 0.30, 25.0, "第一段"); st != ActionStatus::OK)
-    return flight.finish_on_status(st);
-if (auto st = flight.rotate_at_rel(1.0, 0.0, 0.0, 90.0, 5.0, 0.45, 0.0, 15.0, "右转90度"); st != ActionStatus::OK)
-    return flight.finish_on_status(st);
-if (auto st = flight.fly_to_rel(1.0, -1.0, 0.0, 0.30, 25.0, "第二段"); st != ActionStatus::OK)
-    return flight.finish_on_status(st);
+flight.fly_to_rel(1.0, 0.0, 0.0, 0.30, 25.0);
 ```
-
-不转向平移走方框（全程保持起飞时的机头朝向）：
-
+起飞系下移动到指定点（以 `(1, -1)` 为例）
 ```cpp
-if (auto st = flight.fly_to_rel(1.0,  0.0, 0.0, 0.30, 25.0, "前飞1m"); st != ActionStatus::OK) return flight.finish_on_status(st);
-if (auto st = flight.fly_to_rel(1.0, -1.0, 0.0, 0.30, 25.0, "右移1m"); st != ActionStatus::OK) return flight.finish_on_status(st);
-if (auto st = flight.fly_to_rel(0.0, -1.0, 0.0, 0.30, 25.0, "后退1m"); st != ActionStatus::OK) return flight.finish_on_status(st);
-if (auto st = flight.fly_to_rel(0.0,  0.0, 0.0, 0.30, 25.0, "回原点"); st != ActionStatus::OK) return flight.finish_on_status(st);
+flight.fly_to_rel(1.0, -1.0, 0.0, 0.30, 25.0);
 ```
-
-新增独立可执行程序时，在 `example/` 下新建 `.cpp` 文件并用 `execute_flight_session()` 包装任务函数，在 `CMakeLists.txt` 末尾添加对应的 `add_executable` 与 `target_link_libraries(... PRIVATE acfly_flight_core)`，然后执行 `./build.sh` 编译即可。
+悬停 2s
+```cpp
+flight.hover_rel(1.0, 0.0, 0.0, 2.0);
+```
+右转至相对初始航向 90°
+```cpp
+flight.rotate_at_rel(1.0, 0.0, 0.0, 90.0, 5.0, 0.45);
+```
 
 ## 四、参数配置与控制接口
 
-### 1. 常用参数（命令行选项与配置结构体）
+### 1. 可配置项（命令行参数与默认配置）
 
-下表列出 `FlightControlConfig` 和 `SquareMissionParams` 的常用字段及对应命令行参数：
+| 配置项 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `--connect` | `"/dev/ttyS0"` | 串口路径 |
+| `--baud` | `921600` | 串口波特率 |
+| `--alt` | `1.0` | 起飞相对高度（m） |
+| `--side` | `1.0` | 航线长度（m） |
+| `--speed` | `0.30` | 水平巡航速度上限（m/s） |
+| `--climb-speed` | `0.35` | 起飞爬升速度（m/s） |
+| `--yaw-rate` | `0.45` | 原地转向最大角速度（rad/s） |
+| `--max-alt` | `2.50` | 室内高度上限（m） |
+| `--max-radius` | `3.00` | 距起飞点水平半径上限（m） |
+| `--pos-tol` / `--alt-tol` | `0.20` | 水平和高度到达容差（m） |
+| `--yaw-tol` | `5.0` | 转向到位角度容差（度） |
 
-| 结构体字段 | 命令行选项 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `connect` | `--connect` | `"/dev/ttyS0"` | 串口路径或网络地址（如 `tcp:127.0.0.1:9010`） |
-| `baud` | `--baud` | `921600` | 串口波特率 |
-| `alt_m` | `--alt` | `1.0` | 起飞相对高度（m） |
-| `side_m` | `--side` | `1.0` | 正方形边长（m） |
-| `square_dir` | `--square-dir` | `"right"` | 方框绕行方向：`right`（顺时针右转）或 `left`（逆时针左转） |
-| `speed_mps` | `--speed` | `0.30` | 水平巡航速度上限（m/s），室内建议 `0.25 ~ 0.40` |
-| `climb_speed_mps` | `--climb-speed` | `0.35` | 起飞锁 XY 爬升速度（m/s） |
-| `max_yaw_rate_radps` | `--yaw-rate` | `0.45` | 原地转向最大角速度（rad/s，约 `25.8°/s`） |
-| `yaw_tol_deg` | `--yaw-tol` | `5.0` | 转向到位角度容差（度） |
-| `final_turn` | `--no-final-turn` | `true` | 回到原点 P0 后是否执行第 4 次回正转向 |
-| `pos_tol_m` / `alt_tol_m` | `--pos-tol` / `--alt-tol` | `0.20` / `0.20` | 水平和高度到达容差（m） |
-| `arrive_vel_mps` | `--arrive-vel` | `0.20` | 到达判定最大三维融合速度（m/s） |
-| `settle_s` | `--settle-sec` | `0.50` | 到位稳态确认时长（s） |
-| `max_xy_drift_m` | `--max-xy-drift` | `0.80` | 水平偏离或航段偏线自动降落阈值（m，`<=0` 关闭） |
-| `max_alt_m` | `--max-alt` | `2.50` | 室内高度上限（m），超限自动降落 |
-| `max_radius_m` | `--max-radius` | `3.00` | 距起飞点水平半径上限（m），超限自动降落 |
-| `compensate_acfly_yaw` | `--cmd-frame` | `true` (`acfly-yaw-comp`) | 是否启用 ACFly 固定参考系 `R(-frame_yaw)` 逆补偿，实机保持开启 |
-| `log_dir` / `enable_log` | `--log-dir` / `--no-log` | `"logs"` / `true` | CSV 飞行日志目录和开关 |
-
-### 2. `FlightActionRunner` 常用接口
+### 2. 控制接口（`FlightActionRunner`）
 
 | 方法 | 参数 | 说明 |
 | :--- | :--- | :--- |
-| `wait_offboard_and_arm()` | 可选启动横幅 | 发 `0x0DC7` 零速预热帧，等待进入 OFFBOARD 且定位有效后自动解锁，并锁存初始航向 |
-| `takeoff(alt_m, timeout_s=30.0, latch_rel_frame=true)` | 目标相对高度（m） | 锁 XY 平滑爬升至目标高度，到位后将 Home 正上方设为起飞系原点 `(0, 0, 0)` |
-| `fly_to_rel(forward, left, up, speed, timeout, label)` | 相对起飞原点与初始机头的坐标（m） | 发 `0x0DF8` 沿平滑直线飞往起飞系目标点，多段闭合航线不会累积位移误差 |
-| `rotate_at_rel(forward, left, up, yaw_offset_deg, yaw_tol, max_yaw_rate, ...)` | 相对起飞初始航向的目标角（度，正为右转） | 发 `0x05F8` 在指定相对点闭环角速度转向，到位稳定 `0.50s` 后补发 `0x0DF8` 锁住新航向 |
-| `hover_rel(forward, left, up, duration_s, label)` | 相对坐标（m）与悬停秒数 | 发 `0x0DF8` 在指定相对点原地悬停，另有 `hover_home(alt_m, duration_s)` |
-| `land(enter_msg, done_msg)` | 终端提示文案 | 保持当前位置并请求 `AUTO.LAND`，等待触地自动上锁后返回 |
-| `finish_on_status(st)` | 前置动作返回的 `ActionStatus` | `SAFE_LAND` 时转入 `land()` 降落，`ABORT` 时直接返回 `1` |
-| `mav()` | 无 | 返回底层遥测对象，可读取 `pos_x / pos_y / pos_z`、`relative_alt_m()`、`yaw_rad` 和 `battery_voltage_v` |
-
-每个动作调用后检查返回值 `st != ActionStatus::OK` 并直接交给 `finish_on_status(st)` 处理。`fly_to_rel` 和 `rotate_at_rel` 都以起飞原点和初始航向为基准，多段闭合航线不会叠加误差；转向完成时底层已发送 `0x0DF8` 锁住新航向，后续直接调用 `fly_to_rel` 即可沿新朝向飞行。
+| `takeoff(alt_m, timeout_s=30.0, latch_rel_frame=true)` | 目标相对高度（m） | 锁 XY 平滑爬升至目标高度，到位后将此处设为起飞系原点 `(0, 0, 0)` |
+| `fly_to_rel(forward, left, up, speed, timeout)` | 相对起飞原点移动到指定坐标（m） | 飞往起飞参考系下的目标点 |
+| `rotate_at_rel(forward, left, up, yaw_offset_deg, yaw_tol, max_yaw_rate)` | 相对起飞初始航向的角度，正为右转 | 在指定点原地转到固定目标角（如 `90 / 180 / 270 / 0`） |
+| `hover_rel(forward, left, up, duration_s)` | 悬停坐标（m）与时间（秒） | 在指定点原地悬停 |
+| `land()` | 无 | 保持当前位置并请求 `AUTO.LAND`，等待触地自动上锁后返回 |
+| `finish_on_status(st)` | 动作返回状态 `ActionStatus` | `SAFE_LAND` 时转入降落，`ABORT` 时直接退出 |
+| `mav()` | 无 | 返回遥测对象，可读取当前位置、相对高度与航向角 |
 
 ## 五、保护机制
-
-`FlightActionRunner` 在 50Hz 循环中执行以下检查，任务函数无需单独处理：
 
 | 保护项 | 触发条件 | 执行动作 |
 | :--- | :--- | :--- |
 | 飞手接管检测 | 飞行中飞控退出 OFFBOARD 或意外上锁 | 立即停止下发指令并返回 `ABORT` 退出 |
-| 地面意外解锁保护 | 地面 `WAIT` 待命阶段检测到飞机已解锁 | 下发 `z + 0.25m` 压住机身直至上锁，返回 `ABORT` |
-| 心跳断流检测 | 超过 `2.0s` 未收到飞控心跳 | 中止任务并退出 |
-| 定位断流与跳变检测 | 飞行中超过 `0.5s` 无位置/姿态数据，或单帧位移突变 `> 0.5m` / 偏航突变 `> 45°` | 断流时切换 `AUTO.LAND` 原地降落；跳变时返回 `ABORT` 交由人工接管 |
-| 室内软围栏 | 相对高度超过 `max_alt_m + 0.35m`，或水平半径超过 `max_radius_m + 0.35m` | 切换 `AUTO.LAND` 原地降落 |
-| 漂移与偏线防抖 | 起飞/悬停/转向偏离锁点，或直飞偏离航段线段 `> 0.80m` 持续 `0.3s` | 切换 `AUTO.LAND` 原地降落 |
-| 超时与中断保护 | 起飞（30s）、航点（25s）、转向（15s）超时，或终端按 `Ctrl+C` / `SIGTERM` | 已解锁且仍在 OFFBOARD 时，自动请求 `AUTO.LAND` |
+| 心跳断流检测 | 超过 `2.0s` 未收到飞控信息 | 中止任务并退出 |
+| 定位断流检测 | 飞行中超过 `0.5s` 未收到位置或姿态数据 | 请求切换 `AUTO.LAND` 原地降落 |
+| 室内软围栏 | 相对高度超过 `max_alt_m + 0.35m`，或水平半径超过 `max_radius_m + 0.35m` | 请求切换 `AUTO.LAND` 原地降落 |
+| 漂移与跳变保护 | 偏离锁点/航段 `> 0.80m` 持续 `0.3s`，或单帧位移 `> 0.5m` / 偏航 `> 45°` | 漂移触发 `AUTO.LAND` 原地降落，跳变返回 `ABORT` |
+| 超时与中断保护 | 起飞（30s）、航点（25s）、转向（15s）超时，或终端按 `Ctrl+C` | 已解锁且仍在 OFFBOARD 时，自动请求 `AUTO.LAND` |
 
 ## 六、坐标系与控制逻辑说明
 
 ### 1. 方向定义
 
-- 接口参数按前、左、上定义：`forward > 0` 向前，`left > 0` 向左（向右传负值），`up > 0` 向上。
+- `forward > 0` 向前，`left > 0` 向左（向右传负值），`up > 0` 向上。
 - 转向角度沿用 NED 习惯：俯视顺时针（右转）为正，逆时针（左转）为负。
-- 飞控底层与 CSV 日志使用 NED 坐标系：`x` 向北、`y` 向东、`z` 向下，起飞 1m 时日志中的 `z` 约为 `-1.0`，同时日志中另有一列向上为正的 `rel_alt`。
 
 ### 2. 控制帧掩码选择
 
-`SET_POSITION_TARGET_LOCAL_NED` 在各阶段使用的 `type_mask` 如下：
+`SET_POSITION_TARGET_LOCAL_NED` 在飞行阶段只使用两种 `type_mask`：
 
-- `0x0DC7`：用于地面 `WAIT` 和 `ARM` 阶段预热。发送零速度指令，屏蔽 `yaw` 和 `yaw_rate`，满足飞控切入 OFFBOARD 前的持续控制流要求。
-- `0x0DF8`：用于起飞、航点、悬停和降落前保持。只发目标位置 `(x, y, z)`，屏蔽 `yaw` 和 `yaw_rate`，航向交给飞控自行保持，避免外部偏航指令与飞控冲突。
-- `0x05F8`：用于原地转向。锁定位置 `(x, y, z)`，只发 `yaw_rate` 并屏蔽绝对 `yaw`，按实时姿态角做角速度闭环（`Kp = 1.2`，死区 `min(2.5°, yaw_tol * 0.5)`，最小蠕动 `0.12 rad/s`），转到位后切回 `0x0DF8` 锁住新航向。角速度闭环可以避开绝对偏航零偏问题，限速也能防止室内视觉定位因转得太快丢帧。
+- `0x0DF8`：用于起飞、航点、悬停和降落前保持。只发目标位置 `(x, y, z)`，屏蔽 `yaw` 和 `yaw_rate`，航向交给飞控自行保持。
+- `0x05F8`：用于原地转向。锁定位置 `(x, y, z)`，只发 `yaw_rate`，按实时姿态角做角速度闭环，转到位后切回 `0x0DF8` 锁住新航向。
 
-### 3. 固定起飞航向坐标补偿
+### 3. 平滑轨迹与到达判定
 
-ACFly 飞控接收 `MAV_FRAME_LOCAL_NED` 位置指令时，内部会按初始航向做一次旋转（实际位置 `= R(+frame_yaw) * 下发坐标`）。开机机头不朝正北时，直接发地球 NED 坐标会导致航线整体偏转。
+航点移动时不直接把终点一次发给飞控，而是通过梯形加减速按巡航速度逐步推进参考点。如果机身落后参考点超过 `leash_m`（默认 `0.35m`），参考点暂停推进，等机身跟上后再继续，避免直接给终点造成过冲。
 
-程序进入 OFFBOARD 后锁存一次 `frame_yaw = takeoff_yaw`，整次飞行下发水平坐标前都乘以 `R(-frame_yaw)` 做逆补偿。这个角度在原地转向时不更新，否则悬停点会跟着实时偏航角摆动。
-
-### 4. 平滑轨迹与到达判定
-
-航点移动时通过梯形加减速（默认巡航 `0.30 m/s`，加减速 `0.40 m/s²`）逐步推进参考点。如果机身落后参考点超过 `leash_m`（默认 `0.35m`），参考点暂停推进，等机身跟上后再继续，避免直接给终点造成过冲。
-
-起飞和航点阶段要求水平误差（`<= 0.20m`）、高度误差（`<= 0.20m`）和飞控三维融合速度（起飞 `<= 0.25 m/s`，航点 `<= 0.20 m/s`）同时满足容差并持续 `0.50s`；转向阶段要求偏航误差（`<= 5.0°`）、水平偏移（`<= 0.25m`）、高度偏移（`<= 0.25m`）和融合速度（`<= 0.25 m/s`）同时满足并持续 `0.50s`，退出计时采用放宽的迟滞阈值防止边界抖动。
+起飞、航点和转向阶段，均要求位置误差、高度误差（转向阶段含航向误差）和飞控融合速度同时满足容差，并保持 `settle_s`（默认 `0.5s`）后才判定到位。
 
 ## 七、飞行前检查
 
-- 首次部署先拆桨运行 `./build/acfly_telemetry_check`，确认通信与坐标方向正常。
 - 起飞点周围水平半径至少 `2.5m`、上方至少 `2.5m` 内无障碍物。
 - 电池电压充足，避免飞行中触发低电保护或动力不足。
-- 定位模块工作正常，待命界面打印的 `pos` 和 `yaw` 稳定、频率 `>= 10Hz`，没有明显跳变。
+- 定位模块工作正常，待命界面打印的 `pos` 与 `yaw` 稳定，没有明显跳变。
 - 串口设备与权限正常，没有其他进程占用同一串口。
 - 运行程序前飞机处于上锁状态，遥控器不在 OFFBOARD 模式。
 - 飞行过程中手持遥控器，出现异常直接切出 OFFBOARD 或拨动摇杆接管。
 
 ## 八、飞行日志说明
 
-每次运行默认在 `logs/` 下以 50Hz 生成带时间戳的 CSV 文件（如 `logs/square_flight_yaw_20261209_151000.csv`），排查问题时主要看以下字段：
-
-| 列名 | 含义 | 用途 |
-| :--- | :--- | :--- |
-| `t_sec` | 任务运行时间戳（秒） | 查看起飞、各航段和每次转向的耗时 |
-| `phase` | 当前阶段（`TAKEOFF / HOLD / WAYPOINT / ROTATE / LAND`） | 定位异常发生的阶段 |
-| `armed` / `custom_mode_hex` | 解锁状态（`0/1`）与飞控模式码（`0x60000` 为 OFFBOARD，`0x6040000` 为 AUTO.LAND） | 检查是否发生人工接管或正常切入降落 |
-| `x / y / z`、`rel_alt` | 飞控回传的实际 NED 位置（m）及相对起飞点高度（向上为正，m） | 查看实际轨迹是否跑偏、掉高或漂移 |
-| `tgt_x / tgt_y / tgt_z` | 程序下发的目标 NED 位置（m） | 核对目标点计算和轨迹推进是否正常 |
-| `yaw_deg` / `tgt_yaw_deg` | 实际航向角与目标航向角（度，`0x0DF8` 直飞段目标偏航为空） | 排查转向方向、角速度和收敛情况 |
-| `vx / vy / vz` | 飞控融合速度（m/s，`vz` 向上为正） | 检查起飞爬升与到位停稳时的速度收敛 |
-| `bat_v` / `statustext` | 电池电压（V）与飞控回传文本消息 | 排查低电告警或飞控状态提示 |
+| 列名 | 含义 |
+| :--- | :--- |
+| `phase` | 当前阶段（`TAKEOFF / HOLD / WAYPOINT / ROTATE / LAND`） |
+| `armed` / `custom_mode_hex` | 解锁状态与飞控模式码（`0x60000` 为 OFFBOARD，`0x6040000` 为 AUTO.LAND） |
+| `x / y / z` | 飞控回传的实际 NED 位置（m） |
+| `tgt_x / tgt_y / tgt_z` | 程序下发的目标 NED 位置（m） |
+| `yaw_deg` / `tgt_yaw_deg` | 实际航向角与目标航向角（度） |
+| `vx / vy / vz` | 飞控融合速度（m/s） |
