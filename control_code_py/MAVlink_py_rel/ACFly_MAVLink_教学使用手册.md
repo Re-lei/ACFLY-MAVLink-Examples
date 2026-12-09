@@ -1,48 +1,32 @@
 # ACFly MAVLink Python 实机控制使用说明
 
-这套代码用于在 RK3566、树莓派等 Linux 机载端通过串口直连 ACFly 飞控，基于 Python 和 MAVLink 2.0 实现室内自主飞行控制。
+本代码基于 RK3566 通过串口直连 ACFly 飞控，实现室内自主飞行控制。
 
-## 一、目录与文件说明
+## 一、文件说明
 
 `control_code` 目录下共有 4 个文件：
 
-| 文件 | 作用 | 修改频率 |
+| 文件 | 可修改的配置内容 | 何时修改 |
 | :--- | :--- | :--- |
-| `acfly_mavlink.py` | MAVLink 2.0 `acfly` 方言加载、串口收发、心跳维护、遥测解码和 CSV 日志写入 | 通常不改 |
-| `acfly_flight_base.py` | 坐标系逆补偿、平滑轨迹规划、起飞/航点/转向/降落执行逻辑和基础安全保护 | 通常不改 |
-| `flight_config.yaml` | 串口、速度、围栏、到位容差、超时等常用和进阶参数配置 | 调参时修改 |
-| `acfly_mission_demo.py` | 主控任务脚本，调用基础层接口编排航线 | 改航线时修改 |
+| `flight_config.yaml` | 串口、速度、围栏、到位容差、超时等常用配置 | 调参时修改 |
+| `acfly_mission_demo.py` | 无人机飞行航线 | 改航线时修改 |
 
-调用关系：
-
-```text
-acfly_mission_demo.py        读取 flight_config.yaml，按顺序调用飞行接口
-         |
-         v
-acfly_flight_base.py         50Hz 控制循环、R(-frame_yaw) 坐标补偿、轨迹平滑、安全保护
-         |
-         v
-acfly_mavlink.py             MAVLink 2.0 acfly 方言编解码、串口收发（/dev/ttyS0, 921600）
-```
 
 ## 二、环境配置与运行
 
 ### 1. 硬件与依赖检查
 
-1. 串口连接：机载端串口（默认 `/dev/ttyS0`）接 ACFly 飞控对应串口，波特率 `921600`，与地面站串口配置保持一致。
-2. 定位模块：室内飞行前确认光流或视觉定位（如 MicoVio / SLAM）输出正常。MicoVio 的安装正方向在机头左侧，光流朝向因厂商而异，先手飞定点模式确认定位稳定，再运行程序。
-3. Python 依赖：
-
+1. 串口连接：将机载板串口接 ACFly 飞控对应串口，波特率与地面站串口配置保持一致。
+2. 定位模块：室内飞行前确认光流或视觉定位输出正常。
+   MicoVio 的安装正方向在机头左侧，光流朝向因厂商而异，可以先手飞定点模式确认定位稳定，再运行程序。
+3. 安装Python 依赖：
 ```bash
 pip3 install pymavlink pyserial
 ```
-
-`acfly_mavlink.py` 启动时优先导入环境中已有的 `pymavlink.dialects.v20.acfly`。找不到时会自动搜索本地 `acfly.xml` 并编译；如果本地没有源码，会自动从 `acfly-tech/mavlink-gbp-release`（分支 `acfly/release/humble/mavlink`）下载到当前目录的 `mavlink-gbp-release/` 下再编译。也可以先单独运行一次检查或拉取源码：
-
+4.拉取acfly_mavlink源码
 ```bash
 python3 acfly_mavlink.py
 ```
-
 ### 2. 启动程序
 
 进入 `control_code` 目录执行：
