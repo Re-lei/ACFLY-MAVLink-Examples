@@ -1,245 +1,200 @@
-# `acfly_takeoff_land` C++ 新手通俗代码详解
+# `acfly_takeoff_land` C++ 代码详解
 
-> 对应源码：
-> - **核心控制器与任务实现（Header-Only）**：`include/acfly_takeoff_land.hpp`
-> - **程序命令行入口**：`src/acfly_takeoff_land.cpp`
-> - **底层通信链路封装**：`include/mavlink_link.hpp` / `src/mavlink_link.cpp`
->
-> 适用环境：ACFLY 飞控 + `FlightSim` 硬件在环（HITL）仿真软件 + Windows C++17（CMake + Ninja + `g++` + MAVLink 2.0 C 头文件）
+对应源码：
+- 核心控制器与任务逻辑（Header-Only）：`include/acfly_takeoff_land.hpp`
+- 程序命令行入口：`src/acfly_takeoff_land.cpp`
+- 底层通信链路封装：`include/mavlink_link.hpp` / `src/mavlink_link.cpp`
 
-这份文档专门写给**刚接触无人机 C++ 二次开发 / MAVLink 的初学者**。我们不堆砌晦涩术语，用大白话带你从头到尾搞懂：
-1. 电脑、仿真软件、真实飞控三者是怎么连起来的？
-2. 无人机代码里最常见的 5 个核心概念是什么？
-3. 这份“起飞 5 米再降落”的 C++ 代码，文件结构和每一步到底在干什么？
-4. 代码里最让人犯迷糊的 5 个细节（负高度、二进制掩码、喂狗、多线程、Ctrl+C 保护）怎么理解？
-5. 怎么编译运行，以及以后想写新的 C++ 控制任务（比如飞正方形、定点巡航）该怎么复用？
+适用环境：ACFly 飞控、`FlightSim` 硬件在环（HITL）仿真软件、Windows C++17（CMake + Ninja + `g++` + MAVLink 2.0 C 头文件）。
 
----
+## 一、HITL 仿真系统连接方式
 
-## 一、先看大局：这套 HITL 仿真系统是怎么工作的？
-
-你可以把整个系统想象成**三个角色在通电话**：
+整套仿真系统由三个部分组成：
 
 ```mermaid
 flowchart LR
-    CPP["你的 C++ 程序<br/>(acfly_takeoff_land.exe)<br/>【角色：自动飞行员】"]
-    SIM["FlightSim 仿真软件<br/>(FlightSim.exe)<br/>【角色：3D虚拟世界 + 传话筒】"]
-    FC["真实 ACFly 飞控硬件<br/>(插在电脑 USB 上)<br/>【角色：无人机大脑】"]
+    CPP["C++ 程序<br/>(acfly_takeoff_land.exe)"]
+    SIM["FlightSim 仿真软件<br/>(FlightSim.exe)"]
+    FC["真实 ACFly 飞控硬件<br/>(USB 连接电脑)"]
 
     CPP <-->|"TCP 127.0.0.1:9010<br/>发送起飞/位置/降落指令<br/>接收高度/模式/状态"| SIM
-    SIM <-->|"串口 115200 bps<br/>注入虚拟传感器数据<br/>读取真实 PWM 电机输出"| FC
+    SIM <-->|"串口 115200 bps<br/>注入虚拟传感器数据<br/>读取 PWM 电机输出"| FC
 ```
 
-- **真实 ACFly 飞控**：它真的以为自己在天上飞！它运行着真实的飞控固件算法。
-- **FlightSim 仿真软件**：
-  1. 一边通过串口把“假装的 GPS、陀螺仪、气压计”喂给真实飞控，再把飞控算出来的电机油门变成 3D 画面里飞机的运动；
-  2. 另一边在电脑本机开了个 **TCP 转发口（默认端口 `9010`）**，充当“传话筒”——你的 C++ 程序连上 `127.0.0.1:9010`，就能直接和真实飞控对话，就像地面站一样！
-- **你的 C++ 程序**：代替你的双手拨动遥控器，用原生 MAVLink 2.0 协议发指令让飞控起飞、悬停、降落；同时也支持直接通过串口或 UDP 连接飞控。
+- 真实 ACFly 飞控：运行真实飞控固件算法。
+- FlightSim 仿真软件：一方面通过串口把虚拟的 GPS、陀螺仪和气压计数据发给飞控，并把飞控输出的电机油门映射到 3D 场景中的飞机运动；另一方面在本机开启 TCP 转发端口（默认 `9010`），让 C++ 程序可以像地面站一样与飞控收发 MAVLink 消息。
+- C++ 程序：通过 MAVLink 2.0 协议发送切模式、解锁、起飞、位置保持和降落指令，也支持直接通过串口或 UDP 连接飞控。
 
----
+## 二、核心概念说明
 
-## 二、读代码前，先搞懂这 5 个“无人机黑话”
+### 1. MAVLink 2.0 与 `MavlinkConnection`
 
-只要明白下面 5 个概念，整份代码你看一眼就能懂八成！
+MAVLink 是地面站、机载电脑与飞控之间的标准通信协议。本工程引入由 `acfly.xml` 生成的 `<acfly/mavlink.h>`（MAVLink 2.0 C 头文件，帧头 `MAVLINK_STX = 253`）。底层的 TCP、UDP、Windows 串口收发与字节流分包解析都封装在 `mavlink_link.hpp` 的 `MavlinkConnection` 类中，上层飞行控制代码直接调用它的发送和接收接口即可。
 
-### 1. 什么是 MAVLink 2.0（以及 `MavlinkConnection` 的作用）？
-- **大白话**：MAVLink 就是**无人机界的普通话**。不管是地面站、仿真软件、机载电脑还是飞控，只要都说 MAVLink 协议，就能互相听懂“起飞”“降落”“我现在多高”。
-- **C++ 中怎么用 MAVLink 2.0？**
-  - 本工程引入由 `acfly.xml` 生成的 `<acfly/mavlink.h>`（MAVLink 2.0 C 头文件，帧头 `MAVLINK_STX = 253`）。
-  - 底层 TCP / UDP / Windows 串口收发与字节流分包解析被统一封装在 `mavlink_link.hpp` 的 `MavlinkConnection` 类中，上层飞行控制代码无需关心套接字或串口细节。
+### 2. OFFBOARD 模式
 
-### 2. 什么是 OFFBOARD 模式？
-- **大白话**：平时飞无人机，是由遥控器控制（比如定点模式 `ACFLY_MAIN_MODE_POSCTL = 3`）。如果想让 **C++ 程序 / 机载电脑** 接管控制权，就必须把飞控切到 **OFFBOARD（外部控制）模式**。
-- 在 ACFly 里，OFFBOARD 模式的主模式号是 `ACFLY_MAIN_MODE_OFFBOARD = 6`（对应的十六进制状态码显示为 `0x60000`）。
+遥控器手飞时飞控处于定点等人工模式（如 `ACFLY_MAIN_MODE_POSCTL = 3`）。要让 C++ 程序接管控制权，需要把飞控切到 `OFFBOARD`（外部控制）模式。在 ACFly 中，OFFBOARD 的主模式号为 `ACFLY_MAIN_MODE_OFFBOARD = 6`（十六进制状态码显示为 `0x60000`）。
 
-### 3. 什么是“心跳包（HEARTBEAT）”和“喂狗（看门狗 Watchdog）”？
-这两个词听起来很玄乎，其实都是**安全防失联机制**：
-- **心跳包（每秒 1 次，1 Hz）**：就像打电话时你每隔 1 秒说一句“喂，我还在”，飞控每隔 1 秒也回你一句“我也在，我现在已解锁/未解锁、处于什么模式”。
-  - 代码里专门开了一个**后台线程 `_heartbeat_loop`**（`std::thread`），在后台默默每秒给飞控发一次心跳。
-- **看门狗 & 喂狗（每秒 10 次，10 Hz）**：
-  - 为了防止上位机卡死或断线后飞机失控，ACFly 在 OFFBOARD 模式下装了一个 **2 秒倒计时“看门狗”**：只要连续超过 2 秒收不到外部发来的位置/速度目标指令，飞控就会认为“电脑挂了”，立刻退出外部控制甚至自动上锁！
-  - 所以在预热、爬升和悬停期间，代码必须**不停地循环发送目标位置**（每 0.1 秒发一次，即 10 Hz），每次发指令就会把 2 秒倒计时重置，这个动作行话叫**“喂狗”**。
+### 3. 心跳包（HEARTBEAT）与看门狗（Watchdog）
 
-### 4. 什么是 NED 坐标系？为什么起飞 5 米要传 `-5.0`？（头号新手坑！）
-平时生活中，我们习惯说“往上飞 5 米就是 `+5`”。但在航空和 MAVLink 的 `LOCAL_NED` 坐标系里：
-- **N (North)** = X 轴：指向**正北**为正
-- **E (East)** = Y 轴：指向**正东**为正
-- **D (Down)** = Z 轴：指向**地面（向下）**为正！
+- 心跳包（1 Hz）：后台线程 `_heartbeat_loop`（`std::thread`）每秒向飞控发送一次心跳，表明上位机在线；飞控也以 1 Hz 回复心跳，携带当前的解锁状态和飞行模式。
+- 位置推流喂狗（10 Hz）：ACFly 在 OFFBOARD 模式下有 2 秒超时看门狗。如果连续超过 2 秒收不到外部位置或速度目标帧，飞控会退出外部控制或自动上锁。因此在起飞预热、爬升和悬停阶段，程序以 10 Hz（每 0.1 秒一次）持续发送目标位置，维持链路有效。
 
-所以记住这个铁律：
-- 地面高度 0 米 → `z = 0.0`
-- **天上 5 米高** → **`z = -5.0`**（因为是在向下方向的反方向！）
+### 4. NED 坐标系与负高度
 
-正因如此，代码里反复出现取负号的操作：
-- 读飞控高度时：`alt_m = -static_cast<double>(p.z);`（把飞控的 `-5.0` 变回人类习惯的 `+5.0` 米）
-- 给飞控发目标高度时：`const double target_z_ned = -std::fabs(target_alt);`（把人类的 `+5.0` 米变回飞控要的 `-5.0`）
+MAVLink 的 `LOCAL_NED` 坐标系定义如下：
+- X 轴（North）：指向正北为正。
+- Y 轴（East）：指向正东为正。
+- Z 轴（Down）：指向地面（向下）为正。
 
-### 5. 什么是 `COMMAND_LONG` 和 `COMMAND_ACK`？
-- **`COMMAND_LONG`（消息号 76）**：相当于一张**“万能指令申请表”**。不管你是想切模式（编号 176）、解锁（编号 400）、起飞（编号 22）还是降落（编号 21），都是填这张表发给飞控，表里固定有 7 个参数栏 `p1 ~ p7`。
-- **`COMMAND_ACK`（消息号 77）**：相当于飞控盖章寄回来的**“回执单”**。里面带一个结果码，比如 `0` 表示 `ACCEPTED (已接受)`，`2` 表示 `DENIED (拒绝)`，翻译表定义在 `MAV_RESULT_TEXT` 中。
+因此地面 0 米对应 `z = 0.0`，空中 5 米对应 `z = -5.0`。代码中读取高度和下发高度时都会取负号：
+- 读取高度：`alt_m = -static_cast<double>(p.z);`
+- 下发高度：`const double target_z_ned = -std::fabs(target_alt);`
 
----
+### 5. `COMMAND_LONG` 与 `COMMAND_ACK`
 
-## 三、整份代码的结构地图（Header-Only + 入口 `.cpp`）
+- `COMMAND_LONG`（消息号 76）：通用命令消息，切模式（176）、解锁（400）、起飞（22）、降落（21）都通过它发送，附带 7 个参数 `p1 ~ p7`。
+- `COMMAND_ACK`（消息号 77）：飞控返回的命令回执，包含结果码（如 `0` 表示 `ACCEPTED`，`2` 表示 `DENIED`），对应文字定义在 `MAV_RESULT_TEXT` 中。
 
-为了既能独立编译运行、又能被后续航线程序直接 `#include` 复用，工程采用 **Header-Only 头文件 + 独立入口 `.cpp`** 的组织方式：
+## 三、代码结构地图
 
-### 1. `include/acfly_takeoff_land.hpp`（核心控制器与任务函数）
+工程采用 Header-Only 头文件加独立入口 `.cpp` 的结构，方便后续航线程序直接 `#include` 复用。
 
-| 代码块 | 所在行号 | 一句话作用 |
+### 1. `include/acfly_takeoff_land.hpp`
+
+| 代码块 | 所在行号 | 作用 |
 | :--- | :---: | :--- |
-| 顶部模式常量与回执表 | L33 ~ L45 | 定义 `ACFLY_MAIN_MODE_POSCTL`、`ACFLY_MAIN_MODE_OFFBOARD` 和 `MAV_RESULT_TEXT` |
-| `class AcflyMavlinkController` | L51 ~ L490 | **核心控制器类**（工具箱）：把底层通信封装成一个个好用的方法 |
-| ↳ 构造函数 / 析构函数 | L53 ~ L65 | 初始化连接参数、状态缓存（高度/位置/解锁状态）；析构时自动安全关闭连接 |
-| ↳ `connect()` / `close()` | L91 ~ L161 | 建立连接、启动后台 1 Hz 心跳线程 / 程序结束时唤醒并回收线程与端口 |
-| ↳ `poll_telemetry()` | L163 ~ L223 | 拆快递函数：持续读取飞控发来的位置、高度、模式和文字告警（`virtual` 供子类扩展） |
-| ↳ `send_command_long()` | L225 ~ L306 | 填表发指令并等待飞控回执 (`COMMAND_ACK`) 的通用函数 |
-| ↳ `set_mode()` / `arm()` / `takeoff_command()` / `land_command()` | L308 ~ L375 | 切模式、解锁、起飞、降落 4 个快捷指令方法（内部都调用 `send_command_long()`） |
-| ↳ `send_local_position_ned()` | L377 ~ L400 | 发送目标坐标 `(x, y, z)`，同时完成 OFFBOARD 喂狗 |
-| ↳ `wait_landed()` | L402 ~ L450 | 盯着飞机慢慢下降，直到确认落地且自动上锁 |
-| ↳ `_heartbeat_loop()` / `_update_from_heartbeat()` | L460 ~ L489 | 保护成员函数：后台 1 Hz 心跳循环与飞控心跳解码 |
-| `run_takeoff_and_land(...)` | L493 ~ L577 | **任务编排函数**：按顺序串起“切模式 → 解锁 → 起飞 → 悬停 → 降落” |
+| 模式常量与回执表 | L33 ~ L45 | 定义 `ACFLY_MAIN_MODE_POSCTL`、`ACFLY_MAIN_MODE_OFFBOARD` 和 `MAV_RESULT_TEXT` |
+| `class AcflyMavlinkController` | L51 ~ L490 | 核心控制器类，封装底层连接、遥测、指令发送和降落等待 |
+| 构造函数 / 析构函数 | L53 ~ L65 | 初始化连接参数与状态缓存；析构时自动关闭连接 |
+| `connect()` / `close()` | L91 ~ L161 | 建立连接并启动后台 1 Hz 心跳线程；退出时唤醒并回收线程与端口 |
+| `poll_telemetry()` | L163 ~ L223 | 接收并解码位置、高度、模式与 `STATUSTEXT` 告警（`virtual`，供子类扩展） |
+| `send_command_long()` | L225 ~ L306 | 发送 `COMMAND_LONG` 并等待匹配的 `COMMAND_ACK` 回执 |
+| `set_mode()` / `arm()` / `takeoff_command()` / `land_command()` | L308 ~ L375 | 切模式、解锁、起飞、降落 4 个快捷封装（内部调用 `send_command_long()`） |
+| `send_local_position_ned()` | L377 ~ L400 | 发送目标坐标 `(x, y, z)` 并重置 OFFBOARD 看门狗 |
+| `wait_landed()` | L402 ~ L450 | 监测下降高度与解锁状态，直到确认着陆上锁 |
+| `_heartbeat_loop()` / `_update_from_heartbeat()` | L460 ~ L489 | 后台 1 Hz 心跳线程循环与心跳解码 |
+| `run_takeoff_and_land(...)` | L493 ~ L577 | 按顺序串联切模式、解锁、起飞、悬停和降落流程 |
 
-### 2. `src/acfly_takeoff_land.cpp`（命令行总入口）
+### 2. `src/acfly_takeoff_land.cpp`
 
-| 代码块 | 所在行号 | 一句话作用 |
+| 代码块 | 所在行号 | 作用 |
 | :--- | :---: | :--- |
-| `Args` 与 `parse_args()` | L16 ~ L84 | 解析终端输入的命令行参数（如 `--alt 5.0 --hover 5`） |
-| `main()` | L86 ~ L132 | **总入口**：初始化控制台与 `Ctrl+C` 处理器、连接飞控、执行任务、紧急降落兜底、最后清理资源 |
+| `Args` 与 `parse_args()` | L16 ~ L84 | 解析命令行参数（如 `--alt 5.0 --hover 5`） |
+| `main()` | L86 ~ L132 | 初始化控制台与 `Ctrl+C` 处理，连接飞控、运行任务并在异常中断时降落清理 |
 
----
+## 四、执行流程
 
-## 四、一步步跟着无人机飞一遍（完整执行流程）
-
-当你运行 `.\build\acfly_takeoff_land.exe` 时，程序按下面这张时序图一步步执行：
+运行 `.\build\acfly_takeoff_land.exe` 后的通信时序如下：
 
 ```mermaid
 sequenceDiagram
     participant CPP as C++ 程序 (acfly_takeoff_land.exe)
     participant FC as ACFly 飞控 (经由 FlightSim)
 
-    Note over CPP,FC: 【准备阶段】建立连接
+    Note over CPP,FC: 准备阶段：建立连接
     CPP->>FC: 后台线程启动：每 1 秒发 1 次 HEARTBEAT
     FC-->>CPP: 回复飞控 HEARTBEAT（确认连通）
-    FC-->>CPP: 读取 0.5s 遥测，记下起飞点 (home_x, home_y)
+    FC-->>CPP: 读取 0.5s 遥测，记录起飞点 (home_x, home_y)
 
-    Note over CPP,FC: 【阶段 1~3】下达起飞三连击
-    CPP->>FC: ① DO_SET_MODE (切入 OFFBOARD 模式)
+    Note over CPP,FC: 阶段 1~3：切模式、解锁与起飞
+    CPP->>FC: 1. DO_SET_MODE (切入 OFFBOARD 模式)
     FC-->>CPP: 回执 ACCEPTED
-    CPP->>FC: ② ARM (解锁电机)
+    CPP->>FC: 2. ARM (解锁电机)
     FC-->>CPP: 回执 ACCEPTED
-    CPP->>FC: ③ NAV_TAKEOFF (p7 = 5.0m)
+    CPP->>FC: 3. NAV_TAKEOFF (p7 = 5.0m)
     FC-->>CPP: 回执 ACCEPTED
 
-    Note over CPP,FC: 【阶段 4】预热(~5s) + 爬升至 5 米
+    Note over CPP,FC: 阶段 4：预热(~5s) 与爬升至 5 米
     loop 每 0.1 秒循环一次 (10 Hz)，最多 40 秒
         CPP->>FC: SET_POSITION_TARGET_LOCAL_NED (home_x, home_y, -5.0)
         FC-->>CPP: 回传 LOCAL_POSITION_NED (当前高度 alt_m)
     end
-    Note over CPP: 当 *alt >= 4.70m 时，判定已到达目标高度！
+    Note over CPP: 当 *alt >= 4.70m 时，判定到达目标高度
 
-    Note over CPP,FC: 【阶段 5】空中悬停 5 秒
+    Note over CPP,FC: 阶段 5：空中悬停 5 秒
     loop 每 0.1 秒循环一次 (10 Hz)，持续 hover_sec 秒
-        CPP->>FC: 持续发送目标位置 (home_x, home_y, -5.0) 稳住机身
+        CPP->>FC: 持续发送目标位置 (home_x, home_y, -5.0)
         FC-->>CPP: 回传实时高度与垂直速度
     end
 
-    Note over CPP,FC: 【阶段 6】自动降落与上锁
+    Note over CPP,FC: 阶段 6：自动降落与上锁
     CPP->>FC: 停止发位置点，发送 NAV_LAND (自动降落)
-    FC-->>CPP: 回执 ACCEPTED，飞控接管平稳下降
+    FC-->>CPP: 回执 ACCEPTED，飞控接管下降
     loop 每 0.1 秒监测遥测，最多 45 秒
-        FC-->>CPP: 高度逐渐归零，着陆后自动上锁 (armed=False)
+        FC-->>CPP: 高度归零，着陆后自动上锁 (armed=False)
     end
-    Note over CPP: 确认安全着陆，关闭线程和连接，任务圆满完成！
+    Note over CPP: 确认着陆上锁，关闭线程与连接
 ```
 
-### 各阶段重点解读：
+各阶段关键点：
 
-1. **连接并记住“家”在哪（`connect` + `home_x, home_y`）**
-   - 刚连上飞控时，代码故意先调用了 `poll_telemetry(0.5)`，读了半秒钟的位置数据。
-   - 为什么？因为无人机起飞前的位置不一定刚好是 `(0, 0)`！先记下当前水平坐标 `(home_x, home_y)`，后面发悬停点 `(home_x, home_y, -5.0)` 时，飞机就会**垂直往上飞**，不会起飞后莫名其妙斜着往原点冲！
-2. **为什么要“先切模式 → 再解锁 → 再发起飞”？**
-   - 这是 ACFly 实测验证过的标准安全顺序。每发一条命令后还通过 `interruptible_sleep(0.2)` 等 0.2 秒，给飞控内部状态机一点反应时间。
-3. **爬升阶段为什么有“约 5 秒预热”？**
-   - ACFly 收到起飞指令后，不会一瞬间把油门拉满，而是先让电机怠速旋转预热约 5 秒再平缓上升。
-   - **关键细节**：哪怕在预热阶段飞机高度还是 `0.00 m`，循环里的 `send_local_position_ned` 也必须已经以 10 Hz 跑起来喂狗，否则还没等 5 秒预热完，2 秒看门狗就触发自动上锁了！
-4. **到达判定为什么写 `*alt >= target_alt - 0.30`？**
-   - 现实或高保真仿真中，因为气压/GPS 噪声和 PID 控制微调，让飞控停在 5.0 米时，实际高度可能稳定在 `4.92 m` 或 `4.85 m`，不一定严格等于 `5.000 m`。留出 `0.30 m` 容差（≥ 4.70 m 就认为到达），避免程序傻等超时。
-5. **降落是怎么判断“真的落地了”？（`wait_landed`）**
-   - 写了两道保险：
-     - **主判定**：发降落指令满 3 秒后，如果飞控自己上锁了（`!armed`）且高度小于 `0.5 m`，立刻判定安全着陆；
-     - **兜底判定**：如果高度持续小于 `0.18 m`、几乎没垂直速度（`|vz| < 0.12 m/s`）保持了 6 秒且已上锁，也判定着陆成功。
+1. 锁存起飞点 `(home_x, home_y)`：连接后先调用 `poll_telemetry(0.5)` 读取当前水平位置。飞机初始位置不一定正好在 `(0, 0)`，以当前水平位置作为目标 `(home_x, home_y, -5.0)` 可以让飞机垂直上升，不会偏飞到坐标原点。
+2. 切模式、解锁、起飞顺序：每发一条命令后等待 `0.2s`（`interruptible_sleep(0.2)`），给飞控内部状态机切换留出时间。
+3. 预热阶段同步 10 Hz 推流：ACFly 收到起飞指令后会先怠速预热约 5 秒再上升。此时飞机高度仍为 `0.00 m`，循环中的 `send_local_position_ned` 必须已经以 10 Hz 运行，否则超过 2 秒会触发看门狗自动上锁。
+4. 到达高度容差 `*alt >= target_alt - 0.30`：受传感器噪声与 PID 稳态误差影响，实际悬停高度通常在目标值附近小幅波动，留出 `0.30 m` 容差可以避免一直等待超时。
+5. 着陆判定（`wait_landed`）：发降落指令满 3 秒后，若飞控自动上锁（`!armed`）且高度小于 `0.5 m` 即判定着陆；若高度持续小于 `0.18 m`、`|vz| < 0.12 m/s` 保持 6 秒且已上锁，也判定着陆完成。
 
----
+## 五、关键实现细节
 
-## 五、拆解代码里最难懂的 5 个“硬核细节”
+### 1. `type_mask = 0x0DF8`（二进制 `0000_1101_1111_1000`）
 
-如果你读源码时在下面这 5 处卡住了，看完这里就彻底豁然开朗：
-
-### 细节 1：`type_mask = 0x0DF8`（二进制 `0000_1101_1111_1000`）是什么？
-`SET_POSITION_TARGET_LOCAL_NED` 这条消息功能非常强大，既可以控位置 `(x,y,z)`，也可以控速度 `(vx,vy,vz)`、加速度 `(afx,afy,afz)`、机头朝向 `(yaw)` 和旋转速度 `(yaw_rate)`。
-
-为了告诉飞控“我这次**只想控位置**，别管速度和加速度”，MAVLink 设计了一个 16 位的二进制开关 `type_mask`。
-**特别注意它的反直觉规则：`0` = 启用，`1` = 忽略！**
+`SET_POSITION_TARGET_LOCAL_NED` 同时包含位置 `(x, y, z)`、速度 `(vx, vy, vz)`、加速度 `(afx, afy, afz)`、`yaw` 和 `yaw_rate` 字段，通过 16 位掩码 `type_mask` 指定哪些字段生效。掩码规则为 `0` 启用、`1` 忽略：
 
 | 位号 | 控制项 | 填入值 | 含义 |
 | :---: | :--- | :---: | :--- |
-| bit 0, 1, 2 | 位置 `x, y, z` | **`0, 0, 0`** | **启用！飞控按我给的坐标飞** |
-| bit 3, 4, 5 | 速度 `vx, vy, vz` | `1, 1, 1` | 忽略（后面的 `0.0f, 0.0f, 0.0f` 不生效） |
+| bit 0, 1, 2 | 位置 `x, y, z` | `0, 0, 0` | 启用位置控制 |
+| bit 3, 4, 5 | 速度 `vx, vy, vz` | `1, 1, 1` | 忽略 |
 | bit 6, 7, 8 | 加速度 `afx, afy, afz` | `1, 1, 1` | 忽略 |
-| bit 9 | 是否为力控制 (`FORCE`) | `0` | 否（正常位置/速度模式） |
+| bit 9 | 是否为力控制 (`FORCE`) | `0` | 否 |
 | bit 10 | 偏航角 `yaw` | `1` | 忽略（保持当前机头朝向） |
 | bit 11 | 偏航角速度 `yaw_rate` | `1` | 忽略 |
 
-> **小拓展**：以后如果你写代码想改成**速度控制**（比如让飞机以 1 m/s 往前飞），只需要把 bit 0~2 改成 `1`（忽略位置）、bit 3~5 改成 `0`（启用速度），即 `type_mask = 0x0DC7`！
+如果需要改为速度控制，将 bit 0~2 置为 `1`（忽略位置）、bit 3~5 置为 `0`（启用速度），对应的掩码为 `0x0DC7`。
 
-### 细节 2：按位与判断解锁状态 + `std::optional<double>`
-- 飞控把 8 个布尔状态打包塞进了一个字节 `base_mode` 里，其中第 7 位（`MAV_MODE_FLAG_SAFETY_ARMED = 128`）专门代表“是否解锁”。通过 `(hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0` 就能取出解锁状态。
-- 高度 `alt_m` 使用 C++17 的 `std::optional<double>` 存储：尚未收到飞控高度消息时为空（`!alt_m.has_value()`），避免把“还没收到数据”误当成地面 `0.0 m`。
+### 2. 解锁状态位与 `std::optional<double>`
 
-### 细节 3：为什么 `takeoff_command` 和 `land_command` 不能传 `NaN`？
-很多网上搜到的 PX4 教程里，起飞指令的 `p4`（偏航角）或 `p5, p6`（经纬度）会传 `NaN` 表示“由飞控自己决定”。
-但 **ACFly 飞控对 MAVLink 参数检查较严格，不接受 `NaN`（非数字）**，传 `NaN` 会导致指令被拒绝或无效。因此本程序统一填有限浮点数 `0.0`。
+飞控在 `HEARTBEAT.base_mode` 中按位打包状态标志，第 7 位（`MAV_MODE_FLAG_SAFETY_ARMED = 128`）表示解锁状态，通过 `(hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0` 判断。
 
-### 细节 4：为什么用后台线程发心跳、还要加互斥锁和条件变量？
-1. **后台线程 `_heartbeat_loop`**：主线程在忙着等起飞、等回执、等降落，没法时刻卡着秒表每 1 秒发心跳，所以由后台 `std::thread` 专职发心跳。
-2. **条件变量 `_stop_cv`**：线程休眠使用 `_stop_cv.wait_for(..., 1000ms)` 而不是死等 `sleep(1s)`，这样调用 `close()` 时能立刻唤醒线程退出。
-3. **线程锁 `_lock` 与发送锁 `tx_mutex`**：`_lock` 保护共享遥测状态，`MavlinkConnection` 内部的 `tx_mutex` 串行保护后台心跳与主线程同时发包，防止 MAVLink 帧序列号和底层写入冲突。
+高度 `alt_m` 使用 C++17 的 `std::optional<double>` 存储，未收到位置包时为空（`!alt_m.has_value()`），避免将未初始化数据误判为地面 `0.0 m`。
 
-### 细节 5：C++ 如何捕获 `Ctrl+C` 实现紧急降落？
-Windows 控制台默认按 `Ctrl+C` 会直接强制终止进程。我们在 `mavlink_link.cpp` 中通过 `SetConsoleCtrlHandler` 拦截 `Ctrl+C` 并置位原子标志，在轮询和延时中抛出 `KeyboardInterrupt` 异常；`main()` 捕获后立即调用 `ctrl.land_command()` 让飞机原地降落，再调用 `ctrl.close()` 优雅释放线程和端口。
+### 3. 命令参数不使用 `NaN`
 
----
+ACFly 飞控对 MAVLink 参数校验较严格，不接受 `NaN`（传 `NaN` 会导致命令被拒绝或无效），因此 `takeoff_command` 和 `land_command` 中的未使用参数统一填 `0.0`。
 
-## 六、怎么运行 & 以后怎么基于它写新控制代码？
+### 4. 心跳线程、条件变量与互斥锁
 
-### 1. 配合 FlightSim 仿真软件运行的完整步骤
-1. 插上真实的 ACFly 飞控（确保飞控已开启 HIL/HTL 仿真模式，波特率 `115200`）。
-2. 双击运行 `FlightSim.exe`：
-   - 选好场景和机型（比如四旋翼 F450）；
-   - 选择飞控对应的 `COM` 口和 `SYSID`；
-   - **重要**：在「机载设备列表」里记得挂载/勾选 **`Gps`**（没有定位，飞控无法进入定点/OFFBOARD 起飞，会解锁几秒后自动上锁！）；
-   - 加入飞机列表，点击 **「开始仿真」** 进入 3D 场景（TCP 端口 `9010` 在此时启动）。
-3. 在终端编译并运行程序：
+- `_heartbeat_loop`：独立后台 `std::thread`，主线程在等待回执或爬升时不影响 1 Hz 心跳发送。
+- `_stop_cv`：使用 `_stop_cv.wait_for(..., 1000ms)` 休眠，调用 `close()` 时可以立刻唤醒并结束线程。
+- `_lock` 与 `tx_mutex`：`_lock` 保护遥测状态读写，`MavlinkConnection` 内部的 `tx_mutex` 串行化多线程发送，避免 MAVLink 帧序列号和底层写入冲突。
+
+### 5. `Ctrl+C` 中断保护
+
+`mavlink_link.cpp` 通过 `SetConsoleCtrlHandler` 拦截控制台 `Ctrl+C` 并设置原子标志，在轮询和延时中抛出 `KeyboardInterrupt` 异常。`main()` 捕获后调用 `ctrl.land_command()` 请求原地降落，再调用 `ctrl.close()` 释放线程与端口。
+
+## 六、运行与复用示例
+
+### 1. 编译与运行
+
+在 FlightSim 中连接飞控（HIL/HTL 模式，波特率 `115200`）、挂载 `Gps` 设备并点击“开始仿真”后，在终端运行：
 
 ```powershell
-# 一键编译
+# 编译
 .\control_code_cpp\build.ps1
 
-# 默认运行：连接 FlightSim (127.0.0.1:9010)，起飞 5 米，悬停 5 秒，自动降落
+# 默认运行：连接 127.0.0.1:9010，起飞 5 米，悬停 5 秒后降落
 .\control_code_cpp\build\acfly_takeoff_land.exe
 
-# 自定义高度和悬停时间：例如起飞 8 米，悬停 10 秒
+# 自定义起飞高度与悬停时间
 .\control_code_cpp\build\acfly_takeoff_land.exe --alt 8.0 --hover 10
 
-# 不经过仿真软件，直接串口连飞控（示例 COM6）
+# 直连串口（示例 COM6）
 .\control_code_cpp\build\acfly_takeoff_land.exe --connect COM6 --baud 115200
 ```
 
-### 2. 以后写新任务时，怎么复用这份代码？
-因为 `include/acfly_takeoff_land.hpp` 是 **Header-Only** 的，你在 `src/` 下新建其他控制程序时，**直接 `#include "acfly_takeoff_land.hpp"` 即可复用现成的控制器类**，不用重复写连接、心跳和收遥测的代码！
+### 2. 在新任务中复用
 
-举个极简例子——起飞后往北飞 5 米再回来降落：
+`include/acfly_takeoff_land.hpp` 为 Header-Only 实现，新程序直接 `#include "acfly_takeoff_land.hpp"` 即可复用连接、心跳与遥测能力：
 
 ```cpp
 #include "acfly_takeoff_land.hpp"
@@ -249,8 +204,7 @@ int main() {
     AcflyMavlinkController ctrl("tcp:127.0.0.1:9010");
     ctrl.connect();
 
-    // 切模式 -> 解锁 -> 起飞 5 米 -> ...
-    // 悬停稳定后，往正北（X 方向）飞 5 米：
+    // 完成切模式、解锁与起飞悬停后，向正北（X 方向）飞 5 米
     double target_x = ctrl.pos_x + 5.0;
     double target_y = ctrl.pos_y;
     double target_z = -5.0;
@@ -258,7 +212,7 @@ int main() {
     double t_end = acfly::now_sec() + 8.0;
     while (acfly::now_sec() < t_end) {
         ctrl.send_local_position_ned(target_x, target_y, target_z);
-        ctrl.poll_telemetry(0.1);  // 保持 10 Hz 喂狗并更新遥测
+        ctrl.poll_telemetry(0.1);  // 保持 10 Hz 推流并更新遥测
     }
 
     ctrl.land_command();
@@ -268,18 +222,18 @@ int main() {
 }
 ```
 
-然后在 `CMakeLists.txt` 末尾增加两行即可编译：
+在 `CMakeLists.txt` 末尾添加两行即可编译：
 
 ```cmake
 add_executable(my_mission src/my_mission.cpp)
 target_link_libraries(my_mission PRIVATE acfly_mavlink)
 ```
 
-### 3. 新手常见报错速查
+### 3. 常见报错排查
 
-| 现象 / 报错信息 | 常见原因 | 解决办法 |
+| 现象 / 报错信息 | 常见原因 | 解决方法 |
 | :--- | :--- | :--- |
-| `在 15 秒内未收到飞控心跳包` | FlightSim 还没点【开始仿真】，或飞控串口未握手 | 先点【开始仿真】进入 3D 界面，看右上角 `FC Feedback` 是否有 `[*]` 实时数据 |
-| `起飞过程中飞控意外上锁` | 飞机没有定位信号（最常见：忘了勾选 GPS） | 返回 FlightSim 配置页，为飞机挂载 **`Gps`** 设备后再开始仿真 |
+| `在 15 秒内未收到飞控心跳包` | FlightSim 未点击“开始仿真”，或飞控串口未连通 | 先进入 3D 仿真界面，检查右上角 `FC Feedback` 是否有 `[*]` 实时数据 |
+| `起飞过程中飞控意外上锁` | 无定位信号（常见为未挂载 GPS） | 返回 FlightSim 配置页，为飞机挂载 `Gps` 设备后重新开始仿真 |
 | `未找到 MAVLink 头文件` | 尚未生成 `acfly/mavlink.h` | 按 `docs/ACFly仿真环境配置-cpp.md` 第三节生成头文件 |
-| 飞机上升后高度不对或往反方向飞 | 自己改代码时忘了 NED 坐标系 Z 轴向下为正 | 记住：**高度 5 米必须传 `z = -5.0`** |
+| 飞机上升后高度不对或反向飞行 | NED 坐标系 Z 轴向下为正 | 高度 5 米对应 `z = -5.0` |
