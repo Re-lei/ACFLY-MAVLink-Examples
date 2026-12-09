@@ -1,266 +1,251 @@
-# ACFly 无人机 MAVLink Python 控制教学与使用手册
+# ACFly MAVLink Python 实机控制使用说明
 
-> **文档说明**：本手册面向机载电脑（如 RK3566 / 树莓派等 Linux 开发板）通过串口直连 ACFly 飞控的二次开发与教学使用。代码已按「通信层 → 基础控制与保护层 → 主控任务层」拆分为 3 个文件，写航线只需调用几个简单接口，不需要关心底层协议细节。
+本文档说明基于 Python 与 MAVLink 2.0 协议控制 ACFly 飞控的程序结构、运行步骤、接口用法及调试注意事项，适用于 RK3566、树莓派等 Linux 机载端通过串口直连飞控的室内自主飞行开发。
 
----
+## 一、目录与文件说明
 
-## 一、项目文件结构
+`control_code` 目录下共 4 个文件，按功能分为通信层、基础控制层、任务脚本和配置文件：
 
-整个控制工程只需 **3 个 Python 文件**，放在同一个文件夹下即可直接运行：
+| 文件 | 作用 | 修改频率 |
+| :--- | :--- | :--- |
+| `acfly_mavlink.py` | 封装 MAVLink 2.0 `acfly` 方言加载、串口通信、心跳发送、遥测解析和 CSV 日志写入 | 通常不改 |
+| `acfly_flight_base.py` | 封装坐标系补偿、平滑轨迹规划、起飞/航点/转向/降落执行逻辑和基础安全保护 | 通常不改 |
+| `flight_config.yaml` | 集中存放串口、速度、围栏、到位容差、超时等常用和进阶参数 | 调参时修改 |
+| `acfly_mission_demo.py` | 主控任务脚本，通过调用基础层接口编排具体航线 | 改航线时修改 |
 
-| 文件名 | 所属层级 | 作用说明 | 日常是否需要修改 |
-| :--- | :--- | :--- | :--- |
-| `acfly_mavlink.py` | 底层通信层 | 负责 MAVLink 2.0 `acfly` 方言加载、串口收发、心跳与遥测解码、CSV 飞行日志记录 | **不需要** |
-| `acfly_flight_base.py` | 基础控制与保护层 | 封装坐标逆补偿、平滑轨迹、起飞/航点/转向/降落动作，以及核心安全保护 | **一般不需要**（调默认容差或围栏时改） |
-| `acfly_mission_demo.py` | 主控任务层（约 80 行） | 编写具体飞行任务（如直线、L 型、方框等），直接调用基础层接口 | **日常改航线只改这里** |
-
-### 模块调用关系
+模块之间的调用关系如下：
 
 ```text
-+---------------------------------------------------------------+
-|  acfly_mission_demo.py   （主控脚本：只写“先飞哪、再转哪”）       |
-|    调用：wait_offboard_and_arm / takeoff / fly_to / turn_to / land
-+-------------------------------+-------------------------------+
-                                |
-                                v
-+---------------------------------------------------------------+
-|  acfly_flight_base.py    （基础控制 + 核心安全保护）             |
-|    内部自动完成：50Hz 控制循环、R(-frame_yaw) 坐标补偿、          |
-|    平滑轨迹牵引、双收敛到位判断、飞手接管/围栏/超时保护            |
-+-------------------------------+-------------------------------+
-                                |
-                                v
-+---------------------------------------------------------------+
-|  acfly_mavlink.py        （MAVLink 2.0 acfly 方言通信）          |
-|    通过串口 /dev/ttyS0 (921600) 与 ACFly 飞控收发指令和遥测       |
-+---------------------------------------------------------------+
+acfly_mission_demo.py        任务编排（读取 flight_config.yaml，顺序调用飞行接口）
+         |
+         v
+acfly_flight_base.py         50Hz 控制循环、R(-frame_yaw) 坐标补偿、轨迹平滑、安全保护
+         |
+         v
+acfly_mavlink.py             MAVLink 2.0 acfly 方言编解码、串口收发（/dev/ttyS0, 921600）
 ```
 
----
+## 二、环境配置与运行
 
-## 二、快速上手（5 分钟跑通）
+### 1. 硬件与依赖检查
 
-### 1. 环境准备
-
-- **硬件连接**：机载开发板串口（默认 `/dev/ttyS0`）连接 ACFly 飞控数传/板载串口，波特率 `921600`（需与飞控地面站参数一致）。
-- **定位就绪**：室内飞行确保光流/视觉定位（如 MicoVio / SLAM）已正常输出位置，飞控状态指示灯正常。
-- **注意事项**：MicoVio安装正方向是机头方向的左边，光流每家厂商不一致，确保手飞定点没有问题再尝试程序飞行。
-- **Python 依赖**：安装 `pymavlink` 与 `pyserial`：
+1. 串口接线：机载端串口（默认 `/dev/ttyS0`）接 ACFly 飞控对应串口，波特率 `921600`，需与地面站中的串口配置一致。
+2. 定位模块：室内飞行前先确认光流或视觉定位（如 MicoVio / SLAM）输出正常。注意 MicoVio 安装正方向位于机头左侧，不同厂商光流的安装朝向定义可能不一致，务必先手动飞定点模式确认定位稳定，再运行外部控制程序。
+3. 安装 Python 依赖：
 
 ```bash
 pip3 install pymavlink pyserial
 ```
 
-> **提示**：首次运行时，`acfly_mavlink.py` 会自动查找本机或开发板上的 `acfly.xml` 并编译生成 MAVLink 2.0 `acfly` 方言，无需手动配置。
+`acfly_mavlink.py` 启动时会优先导入当前环境已安装的 `pymavlink.dialects.v20.acfly`。若环境缺少该方言，程序会自动查找本地 `acfly.xml` 并编译；若本地未找到源码，会自动从 `acfly-tech/mavlink-gbp-release`（分支 `acfly/release/humble/mavlink`）下载到当前目录的 `mavlink-gbp-release/` 下再编译。也可以直接执行一次以下命令单独检查或拉取协议源码：
 
-### 2. 运行默认任务（1m × 1m 方框）
+```bash
+python3 acfly_mavlink.py
+```
 
-进入代码目录后直接运行：
+### 2. 启动程序
+
+进入 `control_code` 目录运行：
 
 ```bash
 python3 acfly_mission_demo.py
 ```
 
-常用命令行参数：
+默认参数来自同目录的 `flight_config.yaml`，也可以通过命令行参数临时覆盖：
 
 ```bash
-# 自定义起飞高度 1.0m、方框边长 1.2m、巡航速度 0.30m/s
+# 指定配置文件
+python3 acfly_mission_demo.py --config my_config.yaml
+
+# 临时覆盖起飞高度、方框边长和巡航速度
 python3 acfly_mission_demo.py --alt 1.0 --side 1.2 --speed 0.30
 
-# 指定串口或波特率
+# 指定串口和波特率
 python3 acfly_mission_demo.py --connect /dev/ttyUSB0 --baud 921600
 
-# 开启每秒终端实时进度打印（调试时推荐）
+# 开启每秒进度打印 / 关闭 CSV 日志
 python3 acfly_mission_demo.py --verbose
-
-# 关闭 CSV 日志记录
 python3 acfly_mission_demo.py --no-log
 ```
 
-### 3. 遥控器实操流程（4 步）
+参数生效优先级为：命令行参数 > `flight_config.yaml` > 代码默认值。
 
-1. **地面上电待命**：飞机放在平整空旷地面，**不要手动解锁**，先运行 Python 脚本。
-2. **等待终端提示**：终端出现 `[待命] 请切入 OFFBOARD | NED=(...)` 且坐标数值稳定无乱跳。
-3. **拨动遥控器切入 OFFBOARD**：脚本检测到进入 `OFFBOARD` 且定位有效后，会自动请求解锁并按顺序执行任务（起飞 → 走航线 → 自动降落上锁）。
-4. **随时人工接管**：飞行过程中如发现任何异常，**直接将遥控器模式开关拨离 OFFBOARD**，脚本会在 20ms 内立刻停止发指令并退出，**绝不和遥控器抢控**。也可以直接拨动遥控器任意摇 杆，同样会切出任务模式。
+### 3. 遥控器操作步骤
 
----
+1. 飞机平放于空旷地面，保持上锁状态，遥控器置于非 OFFBOARD 模式（如定点模式），运行 `acfly_mission_demo.py`。
+2. 观察终端输出 `[待命] 请切入 OFFBOARD | NED=(...)`，确认定位坐标数值稳定，无明显跳变。
+3. 拨动遥控器模式开关切入 OFFBOARD。程序检测到进入 OFFBOARD 且定位有效后，会自动请求解锁并依次执行起飞、航线飞行和自动降落上锁。
+4. 飞行过程中若出现异常，直接将模式开关拨离 OFFBOARD，或拨动遥控器任意摇杆切出任务模式。程序会在 20ms 内检测到模式变化并停止发送控制指令，不会与遥控器争夺控制权。
 
-## 三、主控代码实战与航线模板
+## 三、任务编写示例
 
-### 1. 默认主控脚本全貌（`acfly_mission_demo.py`）
+### 1. 默认任务（1m × 1m 方框）
+
+`acfly_mission_demo.py` 中核心控制流程如下：
 
 ```python
-from acfly_flight_base import AcflyFlightController, FlightAbortError, FlightSafeLanded
+from acfly_flight_base import AcflyFlightController, load_flight_config
 
-with AcflyFlightController(connect="/dev/ttyS0", baud=921600, speed_mps=0.30) as drone:
-    # 1. 地面预热，等待遥控器切入 OFFBOARD 并自动解锁
+cfg = load_flight_config()
+mission_cfg = cfg.get("mission") or {}
+alt = float(mission_cfg.get("alt_m", 1.0))
+side = float(mission_cfg.get("side_m", 1.0))
+
+with AcflyFlightController.from_config(log_prefix="acfly_mission_demo") as drone:
+    # 地面预热，等待切入 OFFBOARD 并解锁
     drone.wait_offboard_and_arm()
 
-    # 2. 原地锁 XY 平滑起飞 1.0m
-    drone.takeoff(alt=1.0)
+    # 原地锁 XY 起飞
+    drone.takeoff(alt=alt)
 
-    # 3. 沿起飞坐标系飞 1m×1m 向右顺时针方框（四边无累积漂移）
-    drone.fly_to(forward=1.0, left=0.0)    # 边1：原点 P0 -> P1
-    drone.turn_to(90)                      # 顶点1：右转至 +90°
+    # 沿起飞坐标系顺时针飞方框，回原点后回正航向
+    drone.fly_to(forward=side, left=0.0)
+    drone.turn_to(90)
 
-    drone.fly_to(forward=1.0, left=-1.0)   # 边2：P1 -> P2
-    drone.turn_to(180)                     # 顶点2：右转至 +180°
+    drone.fly_to(forward=side, left=-side)
+    drone.turn_to(180)
 
-    drone.fly_to(forward=0.0, left=-1.0)   # 边3：P2 -> P3
-    drone.turn_to(270)                     # 顶点3：右转至 +270°
+    drone.fly_to(forward=0.0, left=-side)
+    drone.turn_to(270)
 
-    drone.fly_to(forward=0.0, left=0.0)    # 边4：P3 -> 回到原点 P0
-    drone.turn_to(0)                       # 顶点4：回正初始航向 0°
+    drone.fly_to(forward=0.0, left=0.0)
+    drone.turn_to(0)
 
-    # 4. 切入 AUTO.LAND 自动降落并等待触地上锁
+    # 切入 AUTO.LAND 并等待触地上锁
     drone.land()
 ```
 
-### 2. 常见任务改法（直接替换上面第 3 步即可）
+### 2. 其他航线写法参考
 
-#### 模板 A：简单直线（起飞 1m → 前飞 1m → 降落）
-
-```python
-drone.wait_offboard_and_arm()
-drone.takeoff(alt=1.0)
-drone.fly_to(forward=1.0)        # 沿初始机头向前飞 1.0m
-drone.hover(2.0)                 # 原地悬停 2 秒（可选）
-drone.land()
-```
-
-#### 模板 B：L 型航线（起飞 1m → 前飞 1m → 右转 90° → 再前飞 1m → 降落）
+起飞后前飞 1m、悬停 2 秒并降落：
 
 ```python
 drone.wait_offboard_and_arm()
 drone.takeoff(alt=1.0)
-drone.fly_relative(forward=1.0)  # 沿当前机头前飞 1.0m
-drone.turn_by(90)                # 原地向右转 90°（左转填 -90）
-drone.fly_relative(forward=1.0)  # 沿转向后的新机头再前飞 1.0m
+drone.fly_to(forward=1.0)
+drone.hover(2.0)
 drone.land()
 ```
 
-#### 模板 C：不转向平移方框（机头全程朝前，横移走方框）
+起飞 1m 后前飞 1m、右转 90°、再沿新机头方向前飞 1m 后降落：
 
 ```python
 drone.wait_offboard_and_arm()
 drone.takeoff(alt=1.0)
-drone.fly_to(forward=1.0, left=0.0)   # 前飞 1m
-drone.fly_to(forward=1.0, left=-1.0)  # 右移 1m（left=-1 表示向右 1m）
-drone.fly_to(forward=0.0, left=-1.0)  # 后退 1m
-drone.fly_to(forward=0.0, left=0.0)   # 左移 1m 回原点
+drone.fly_relative(forward=1.0)
+drone.turn_by(90)
+drone.fly_relative(forward=1.0)
 drone.land()
 ```
 
----
+不转向平移走方框（全程保持起飞时的机头朝向）：
 
-## 四、基础控制接口速查表
+```python
+drone.wait_offboard_and_arm()
+drone.takeoff(alt=1.0)
+drone.fly_to(forward=1.0, left=0.0)
+drone.fly_to(forward=1.0, left=-1.0)
+drone.fly_to(forward=0.0, left=-1.0)
+drone.fly_to(forward=0.0, left=0.0)
+drone.land()
+```
 
-### 1. 初始化参数：`AcflyFlightController(...)`
+## 四、参数配置与控制接口
 
-| 参数名 | 默认值 | 说明 |
+### 1. 常用配置项（`flight_config.yaml`）
+
+日常调试主要涉及前几组参数，其余收敛容差、轨迹加减速与超时参数也在同一文件中分段列出，未安装 `PyYAML` 时程序会使用内置解析器读取，不依赖额外库。
+
+| 配置项 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `connect` | `"/dev/ttyS0"` | 串口路径或仿真地址（如 `tcp:127.0.0.1:9010`） |
-| `baud` | `921600` | 串口波特率 |
-| `speed_mps` | `0.30` | 水平飞往航点的最大速度（m/s），室内建议 `0.25 ~ 0.40` |
-| `climb_speed_mps` | `0.35` | 起飞爬升速度（m/s） |
-| `max_yaw_rate_radps` | `0.45` | 原地转向最大角速度（rad/s，`0.45 ≈ 25.8°/s`） |
-| `pos_tol_m` | `0.20` | 水平到达容差（m） |
-| `alt_tol_m` | `0.20` | 高度到达容差（m） |
-| `yaw_tol_deg` | `5.0` | 转向到位角度容差（度） |
-| `max_alt_m` | `2.50` | 室内高度软围栏上限（m），超限自动降落 |
-| `max_radius_m` | `3.00` | 室内水平半径软围栏上限（m），超限自动降落 |
-| `compensate_acfly_yaw` | `True` | 是否启用 ACFly 实机坐标逆补偿（实机必须为 `True`） |
-| `log_dir` | `"logs"` | CSV 飞行日志保存目录，传 `None` 关闭日志 |
-| `verbose` | `False` | 是否每秒打印一次详细位置/误差进度 |
+| `connection.connect` | `"/dev/ttyS0"` | 串口路径或仿真地址（如 `tcp:127.0.0.1:9010`） |
+| `connection.baud` | `921600` | 串口波特率 |
+| `mission.alt_m` | `1.0` | 起飞相对高度（m） |
+| `mission.side_m` | `1.0` | 方框边长或默认航段长度（m） |
+| `speed.cruise_mps` | `0.30` | 水平巡航速度上限（m/s），室内建议 `0.25 ~ 0.45` |
+| `speed.climb_mps` | `0.35` | 起飞爬升速度（m/s） |
+| `speed.max_yaw_rate_radps` | `0.45` | 原地转向最大角速度（rad/s，约 `25.8°/s`） |
+| `safety.max_alt_m` | `2.50` | 室内高度上限（m），超限触发自动降落 |
+| `safety.max_radius_m` | `3.00` | 距起飞点水平半径上限（m），超限触发自动降落 |
+| `arrival.pos_tol_m` / `alt_tol_m` | `0.20` / `0.20` | 水平和高度到达容差（m） |
+| `arrival.yaw_tol_deg` | `5.0` | 转向到位角度容差（度） |
+| `advanced.compensate_acfly_yaw` | `true` | 是否启用 ACFly 实机坐标逆补偿，实机保持 `true` |
+| `logging.enabled` / `verbose` | `true` / `false` | 是否记录 CSV 日志 / 是否每秒打印终端进度 |
 
-### 2. 飞行动作接口一览
+### 2. `AcflyFlightController` 常用接口
 
-| 接口方法 | 参数说明 | 功能说明 |
+| 方法 | 参数 | 说明 |
 | :--- | :--- | :--- |
-| `wait_offboard_and_arm()` | 无 | 地面预发零速帧，等待切入 `OFFBOARD` + 定位有效后自动解锁，并锁存起飞航向 |
-| `takeoff(alt=1.0, climb_speed=None, timeout=30.0)` | `alt`：相对地面起飞高度（m） | 原地锁 XY 平滑爬升至目标高度，到位后将此处设为全局起飞系原点 `(0, 0, 0)` |
-| `fly_to(forward=0, left=0, up=0, speed=None, timeout=25.0)` | 相对**起飞原点和初始机头**的坐标（m） | 飞往指定全局相对点。**多段闭合航线（如方框）强烈推荐用这个，不会累积误差** |
-| `fly_relative(forward=0, left=0, up=0, speed=None, timeout=25.0)` | 相对**当前点和当前机头**的距离（m） | 按当前朝向往前/左/上飞一段距离。适合“往前飞 1m → 转弯 → 再往前飞 1m”的折线 |
-| `turn_to(yaw_offset_deg, max_yaw_rate=None, timeout=15.0)` | 相对**起飞初始航向**的角度（度，正=右转） | 原地转到固定目标角（如 `90 / 180 / 270 / 0`）。**多次转弯强烈推荐用这个，不叠加误差** |
-| `turn_by(delta_deg, max_yaw_rate=None, timeout=15.0)` | 相对**当前机头**旋转角度（正=右转，负=左转） | 原地相对转动指定角度，如 `turn_by(90)` 右转 90°、`turn_by(-90)` 左转 90° |
-| `hover(duration_s)` | `duration_s`：悬停秒数 | 原地锁定位置和航向悬停指定时间 |
-| `land()` | 无 | 悬停并请求 `AUTO.LAND`，等待飞控触地并自动上锁 |
-| `get_pose()` | 无 | 返回当前 `(x_ned, y_ned, 相对高度m, 当前航向度)`，方便业务脚本读取状态 |
+| `from_config(config_path, overrides, log_prefix)` | 配置文件路径与覆盖字典 | 从 `flight_config.yaml` 创建控制器实例 |
+| `wait_offboard_and_arm()` | 无 | 发送零速预热帧，等待进入 OFFBOARD 且定位有效后自动解锁，并锁存初始航向 |
+| `takeoff(alt=1.0, climb_speed=None, timeout=None)` | 目标相对高度（m） | 锁 XY 平滑爬升至目标高度，完成后将当前点设为起飞坐标系原点 `(0, 0, 0)` |
+| `fly_to(forward=0, left=0, up=0, speed=None, timeout=None)` | 相对起飞原点与初始机头的坐标（m） | 飞往固定参考系下的目标点，多段闭合航线使用该接口不会累积位移误差 |
+| `fly_relative(forward=0, left=0, up=0, speed=None, timeout=None)` | 相对当前点与当前机头的增量（m） | 按当前机头朝向移动一段距离，适合连续折线任务 |
+| `turn_to(yaw_offset_deg, max_yaw_rate=None, timeout=None)` | 相对起飞初始航向的角度（度，正为右转） | 原地转到固定目标角（如 `90 / 180 / 270 / 0`），多次转向不叠加角度误差 |
+| `turn_by(delta_deg, max_yaw_rate=None, timeout=None)` | 相对当前机头的转角（度，正为右转） | 原地相对旋转指定角度 |
+| `hover(duration_s)` | 悬停时间（秒） | 在当前锁定点原地悬停，期间保持 50Hz 控制帧与安全检测 |
+| `land()` | 无 | 保持当前位置并请求 `AUTO.LAND`，等待触地自动上锁后返回 |
+| `get_pose()` | 无 | 返回当前 `(x_ned, y_ned, 相对高度m, 当前航向度)` |
 
-> **选型小口诀**：
-> - 要飞**闭合图形（方框、矩形、返航回原点）** → 用 `fly_to()` + `turn_to()`（所有坐标和角度都以起飞点为唯一基准，飞几圈都不会歪）。
-> - 要飞**临时步进动作（往前一点、右转一点）** → 用 `fly_relative()` + `turn_by()`（直觉最简单）。
+闭合航线（如方框、矩形返航）建议使用 `fly_to` 配合 `turn_to`，所有坐标和航向都以起飞点为基准，不会因单段误差叠加导致回不到原点；单步相对移动用 `fly_relative` 和 `turn_by` 即可。
 
----
+## 五、保护机制
 
-## 五、内置核心安全保护说明
+基础控制层 `acfly_flight_base.py` 在 50Hz 循环中持续执行以下检查，主控脚本不需要重复编写：
 
-  **5 项保命级保护** 全部保留在 `acfly_flight_base.py` 内部自动运行，主控代码无需手动编写：
-
-| 保护项 | 触发条件 | 自动处理动作 |
+| 保护项 | 触发条件 | 执行动作 |
 | :--- | :--- | :--- |
-| **飞手接管零抢控** | 飞行中遥控器切出 `OFFBOARD`，或飞控意外上锁 | 立刻停止下发一切指令，抛出 `FlightAbortError` 退出 |
-| **心跳断流保护** | 超过 `2.0s` 未收到飞控心跳 | 立即中止任务并退出 |
-| **定位断流保护** | 飞行中超过 `0.5s` 未收到位置/姿态数据 | 立刻请求 `AUTO.LAND` 原地降落 |
-| **室内软围栏** | 相对高度 > `max_alt_m + 0.35m`，或距起飞点水平距离 > `max_radius_m + 0.35m` | 立刻请求 `AUTO.LAND` 原地降落 |
-| **阶段超时与 Ctrl+C 保护** | 起飞（30s）/ 航点（25s）/ 转向（15s）超时，或终端按 `Ctrl+C` | 若飞机仍在解锁且处于 `OFFBOARD`，自动请求 `AUTO.LAND` 原地降落 |
+| 飞手接管检测 | 飞行中飞控退出 OFFBOARD 或意外上锁 | 立即停止下发指令并抛出 `FlightAbortError` 退出 |
+| 心跳断流检测 | 超过 `2.0s` 未收到飞控心跳 | 中止任务并退出 |
+| 定位断流检测 | 飞行中超过 `0.5s` 未收到位置或姿态数据 | 请求切换 `AUTO.LAND` 原地降落 |
+| 室内软围栏 | 相对高度超过 `max_alt_m + 0.35m` 或水平半径超过 `max_radius_m + 0.35m` | 请求切换 `AUTO.LAND` 原地降落 |
+| 超时与中断保护 | 起飞（30s）、航点（25s）、转向（15s）超时，或终端按下 `Ctrl+C` | 若处于已解锁且仍在 OFFBOARD 状态，自动请求 `AUTO.LAND` |
 
----
+## 六、坐标系与控制逻辑说明
 
-## 六、必须了解的 4 个底层小常识（大白话版）
+### 1. 方向定义
 
-### 1. 方向正负怎么记？
+- 接口参数采用前、左、上约定：`forward > 0` 向前，`left > 0` 向左（向右传负值），`up > 0` 向上。
+- 转向角度遵循 NED 习惯：俯视顺时针（向右转）为正，逆时针（向左转）为负。
+- 飞控底层与 CSV 日志使用 NED 坐标系：`X` 向北、`Y` 向东、`Z` 向下，因此起飞 1m 时日志中的 `pos_z` 约为 `-1.0`。
 
-- **接口参数（给你写代码用的）**：采用最符合直觉的 **前 / 左 / 上** 规则：
-  - `forward > 0`：向前飞；`forward < 0`：向后退
-  - `left > 0`：向左移；`left < 0`：向右移
-  - `up > 0`：向上升；`up < 0`：向下降
-- **转向角度（遵循飞控 NED 惯例）**：从飞机正上方往下看，**顺时针（向右转）为正 `+`**，**逆时针（向左转）为负 `-`**。
-- **飞控底层日志（NED 坐标系）**：`X` 朝北、`Y` 朝东、`Z` 朝**下**（所以起飞 1m 时日志里的 `pos_z` 会从 `0.0` 变成 `-1.0`）。
+### 2. 控制帧掩码选择
 
-### 2. 为什么只用 `0x0DF8` 和 `0x05F8` 两种控制帧？
+本工程在 `SET_POSITION_TARGET_LOCAL_NED` 中只使用两种 `type_mask`：
 
-MAVLink 的 `SET_POSITION_TARGET_LOCAL_NED` 消息里有一个 `type_mask`（掩码），用来告诉飞控「哪些字段生效、哪些忽略」：
+- `0x0DF8`（起飞、航点、悬停、降落前保持）：仅下发目标位置 `(x, y, z)`，同时屏蔽 `yaw` 和 `yaw_rate`，航向保持交由飞控内部处理，避免外部偏航指令与飞控冲突。
+- `0x05F8`（原地转向）：锁定目标位置 `(x, y, z)`，仅下发 `yaw_rate` 并屏蔽绝对 `yaw`，结合实时姿态角做闭环角速度控制；转向收敛后立即切回 `0x0DF8` 锁住新航向。使用角速度闭环可以避开绝对偏航零偏问题，同时通过限速防止室内视觉定位因旋转过快丢帧。
 
-- **直飞 / 起飞 / 悬停 → `0x0DF8`**：只发目标位置 `(x, y, z)`，**同时忽略 `yaw` 和 `yaw_rate`**，把机头朝向完全交给 ACFly 飞控原生锁定，最稳不抖。
-- **原地转向 → `0x05F8`**：锁死目标位置 `(x, y, z)` + 只发偏航角速度 `yaw_rate`（忽略绝对 `yaw`），程序根据实时航向闭环算角速度，转到目标角度后立刻切回 `0x0DF8` 锁死。
+### 3. 固定起飞航向坐标补偿
 
-### 3. 为什么起飞时要锁存 `frame_yaw` 做坐标逆补偿？
+实机 ACFly 飞控在接收 `MAV_FRAME_LOCAL_NED` 位置指令时，内部会按初始航向做一次旋转映射（实际位置 `= R(+frame_yaw) * 下发坐标`）。若直接下发地球 NED 坐标，当开机朝向不为正北时航线会整体偏转。
 
-当前 ACFly 飞控收到 `LOCAL_NED` 位置指令时，内部会把指令坐标按开机/起飞时的机头偏航角旋转一次（`实际位置 = R(+frame_yaw) × 下发坐标`）。
-如果不补偿，飞机想往前飞却会斜着/向右飞。
-所以底层在任务启动瞬间记录一次 `frame_yaw = takeoff_yaw`，整次飞行下发坐标前都统一乘以固定逆矩阵 `R(-frame_yaw)`，刚好把飞控的内部旋转抵消掉。
+程序在进入 OFFBOARD 启动任务时锁存一次 `frame_yaw = takeoff_yaw`，整次飞行下发水平坐标前统一乘以固定逆矩阵 `R(-frame_yaw)`。该角度在原地转向过程中保持不变，避免悬停目标点随实时偏航角摆动。
 
-### 4. 什么是「牵引绳平滑轨迹」与「三重收敛」？
+### 4. 平滑轨迹与到达判定
 
-- **平滑轨迹 + 牵引绳（Leash = 0.35m）**：不会一口气把 1m 外的终点直接甩给飞控（否则飞机猛抬头急冲过冲），而是像遛狗一样按 `0.30m/s` 把参考点一步步往前推；如果机身落后参考点超过 `0.35m`，参考点就停下来等飞机跟上。
-- **三重收敛到位**：必须同时满足「水平误差 ≤ 0.20m + 高度误差 ≤ 0.20m + 飞控融合速度 ≤ 0.20m/s」且**持续稳定 0.5 秒**，才算真正到位进入下一步。
+航点移动时不直接将终点坐标一次下发给飞控，而是通过梯形加减速生成器按设定巡航速度逐步推进参考点；当机身实际位置落后参考点超过 `leash_m`（默认 `0.35m`）时，参考点暂停推进等待机身跟上，减少起停过冲。
 
----
+每个起飞、航点或转向阶段都要求位置误差、高度误差（或航向误差）以及飞控融合速度同时落入容差范围内，并持续保持 `settle_s`（默认 `0.5s`）才判定到位。
 
-## 七、实飞前 6 项检查清单（Checklist）
+## 七、飞行前检查
 
-每次通电起飞前，建议花 30 秒过一遍：
+- 确认起飞点周围水平半径至少 `2.5m`、上方高度至少 `2.5m` 内无障碍物。
+- 检查电池电压，避免低电保护或动力不足。
+- 确认定位模块工作正常，程序待命打印的 `NED` 坐标稳定。
+- 确认串口号和权限正常，无其他进程同时占用同一串口。
+- 运行脚本前确保飞机处于上锁状态且遥控器不在 OFFBOARD 模式。
+- 飞行全程手持遥控器，出现异常立即切出 OFFBOARD 或拨动摇杆接管。
 
-- [ ] **场地安全**：飞机周围半径至少 `2.5m`、上方至少 `2.5m` 无障碍物，人员站在安全距离外。
-- [ ] **电池电量**：电压充足，避免低电触发飞控保护或起飞无力。
-- [ ] **定位正常**：光流/视觉模块绿灯常亮，脚本 `[待命]` 打印的 `NED` 坐标稳定不乱跳。
-- [ ] **串口通畅**：确认串口号（默认 `/dev/ttyS0`）权限正常，无其他 ROS 节点或地面站同时占用同一串口。
-- [ ] **上锁状态**：运行脚本前确保飞机处于**上锁状态**且遥控器在**非 OFFBOARD 模式**（例如定点模式），确认无误后再手动拨开关切入 `OFFBOARD`。
-- [ ] **接管准备**：飞手全程手握遥控器，手指放在模式切换开关上；一旦航线异常，第一时间拨离 `OFFBOARD` 人工接管。
+## 八、飞行日志说明
 
----
+每次运行默认在 `logs/` 目录下生成带时间戳的 CSV 文件（如 `logs/acfly_mission_demo_20261209_125500.csv`），排查问题时主要关注以下字段：
 
-## 八、主控代码的飞行日志怎么看？
-
-每次运行默认会在 `logs/` 目录下生成一份 CSV 文件（如 `logs/acfly_mission_demo_20261209_125500.csv`），用 Excel 或 Python 都能直接打开，重点看这几列：
-
-| 列名 | 含义 | 排查重点 |
+| 列名 | 含义 | 用途 |
 | :--- | :--- | :--- |
-| `phase` | 当前执行阶段（`WAIT / TAKEOFF / WAYPOINT / TURN / LAND / DONE`） | 确认是在哪个阶段出问题 |
-| `armed` / `custom_mode` | 解锁状态 / 飞控模式码（`0x60000`=OFFBOARD，`0x6040000`=AUTO.LAND） | 确认是否被飞手接管或成功切入降落 |
-| `pos_x / pos_y / pos_z` | 飞控回传的实际 NED 位置（m） | 与目标对比，看是否跑偏或漂移 |
-| `tgt_x / tgt_y / tgt_z` | 脚本下发的目标 NED 位置（m） | 核对指令本身有没有发错 |
-| `yaw_deg` / `tgt_yaw_deg` | 实际航向角 / 目标航向角（度） | 排查转向方向是否正确、是否到位 |
-| `vx / vy / vz` | 飞控融合速度（m/s） | 看起飞和停稳时速度是否收敛 |
+| `phase` | 当前阶段（`WAIT / ARMING / TAKEOFF / WAYPOINT / TURN / HOVER / LAND / DONE`） | 定位异常发生的阶段 |
+| `armed` / `custom_mode` | 解锁状态与飞控模式码（`0x60000` 为 OFFBOARD，`0x6040000` 为 AUTO.LAND） | 检查是否发生人工接管或正常切入降落 |
+| `pos_x / pos_y / pos_z` | 飞控回传的实际 NED 位置（m） | 对比实际轨迹与目标轨迹 |
+| `tgt_x / tgt_y / tgt_z` | 程序下发的目标 NED 位置（m） | 核对目标点计算是否正常 |
+| `yaw_deg` / `tgt_yaw_deg` | 实际航向角与目标航向角（度） | 排查转向方向、角速度和收敛情况 |
+| `vx / vy / vz` | 飞控融合速度（m/s） | 检查起飞爬升与到位停稳时的速度收敛 |
