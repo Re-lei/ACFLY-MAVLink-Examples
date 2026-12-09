@@ -23,6 +23,7 @@
 ```bash
 pip3 install pymavlink pyserial
 ```
+
 4.拉取acfly_mavlink源码
 ```bash
 python3 acfly_mavlink.py
@@ -35,24 +36,20 @@ python3 acfly_mavlink.py
 python3 acfly_mission_demo.py
 ```
 
-脚本默认读取同目录的 `flight_config.yaml`，需要临时改参数时可直接通过命令行覆盖：
+脚本会读取 `flight_config.yaml`，需要临时改参数时可直接通过命令行覆盖：
 
 ```bash
-# 指定配置文件
+第一步：指定配置文件
 python3 acfly_mission_demo.py --config my_config.yaml
 
-# 临时覆盖起飞高度、方框边长和巡航速度
+第二步：临时修改配置
+1.修改起飞高度、航线长度、巡航速度
 python3 acfly_mission_demo.py --alt 1.0 --side 1.2 --speed 0.30
 
-# 指定串口和波特率
+2.更改串口和波特率
 python3 acfly_mission_demo.py --connect /dev/ttyUSB0 --baud 921600
 
-# 开启每秒进度打印 / 关闭 CSV 日志
-python3 acfly_mission_demo.py --verbose
-python3 acfly_mission_demo.py --no-log
 ```
-
-参数优先级：命令行参数 > `flight_config.yaml` > 代码默认值。
 
 ### 3. 遥控器操作步骤
 
