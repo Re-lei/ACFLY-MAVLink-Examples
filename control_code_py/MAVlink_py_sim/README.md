@@ -1,8 +1,8 @@
 # ACFly MAVLink Python 仿真控制示例
 
-     基于 Python + `pymavlink`（MAVLink 2.0）实现的 ACFly 飞控外部控制（`OFFBOARD`）硬件在环（HITL）仿真示例，默认通过 TCP 端口 `127.0.0.1:9010` 对接 **ACFLY FlightSim** 仿真软件，同时兼容串口与 UDP 连接。
+基于 Python + `pymavlink`（MAVLink 2.0）实现的 ACFly 飞控外部控制（`OFFBOARD`）硬件在环（HITL）仿真示例，默认通过 TCP 端口 `127.0.0.1:9010` 对接 **ACFLY FlightSim** 仿真软件，同时兼容串口与 UDP 连接。
 
-> 真机实飞代码与参数配置，请查看同级目录 [`../MAVlink_py_rel`](../MAVlink_py_rel)。
+> 真机实飞代码与参数配置在： [`../MAVlink_py_rel`](../MAVlink_py_rel)。
 
 ---
 
