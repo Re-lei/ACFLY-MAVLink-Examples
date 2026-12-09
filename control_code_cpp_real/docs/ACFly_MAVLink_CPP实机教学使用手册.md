@@ -1,101 +1,72 @@
 # ACFly MAVLink C++ 实机控制使用说明
 
-这套代码用于在 RK3566 等 Linux 机载端通过串口直连 ACFly 飞控，基于 C++17 和 MAVLink 2.0 实现室内自主飞行控制。
+本代码基于 RK3566 通过串口直连 ACFly 飞控，使用 C++17 实现室内自主飞行控制。
 
-## 一、目录与文件说明
+## 一、文件说明
 
-`control_code_cpp_real` 工程包含 3 个核心模块（编译为静态库 `libacfly_flight_core.a`）及主控/示例入口：
+`control_code_cpp_real` 工程中日常需要关注的文件如下（底层通信位于 `mavlink_link.*`，独立入口位于 `example/acfly_*.cpp`，通常无需修改）：
 
-| 文件 | 作用 | 修改频率 |
+| 文件 | 可修改的配置内容 | 何时修改 |
 | :--- | :--- | :--- |
-| `include/mavlink_link.hpp`<br>`src/mavlink_link.cpp` | 跨平台串口（`/dev/ttyS0`，`921600`）/ TCP / UDP 收发、1Hz 心跳线程、遥测解码、控制帧发送和 CSV 日志写入 | 通常不改 |
-| `include/acfly_flight.hpp`<br>`src/acfly_flight.cpp` | 固定参考系 `R(-frame_yaw)` 坐标逆补偿、平滑轨迹规划、起飞/航点/转向/悬停/降落执行器和 50Hz 安全守卫引擎（`FlightActionRunner`） | 调默认容差或围栏时修改 |
-| `include/acfly_missions.hpp`<br>`src/acfly_missions.cpp` | 组合基础动作实现内置任务（遥测诊断、自动起降、前飞 1m、平移方框、转向方框）、会话管理与命令行参数解析 | 改航线或新增任务时修改 |
-| `src/main_controller.cpp` | 统一主控入口（编译为 `build/acfly_main`），通过 `--task <任务名>` 调度各任务 | 新增任务时加一行分发 |
-| `example/acfly_*.cpp` | 5 个独立可执行程序入口，直接调用对应任务 | 通常不改 |
-
-调用关系：
-
-```text
-src/main_controller.cpp / example/acfly_*.cpp    解析命令行参数，调度目标任务
-                     |
-                     v
-acfly_missions.hpp / .cpp                        按顺序调用飞行动作编排航线
-                     |
-                     v
-acfly_flight.hpp / .cpp                          50Hz 控制循环、R(-frame_yaw) 坐标补偿、轨迹平滑、安全保护
-                     |
-                     v
-mavlink_link.hpp / .cpp                          MAVLink 2.0 acfly 方言编解码、串口收发（/dev/ttyS0, 921600）
-```
+| `include/acfly_flight.hpp`<br>`src/acfly_flight.cpp` | 围栏、到位容差、轨迹加减速等默认控制参数 | 调默认参数时修改 |
+| `include/acfly_missions.hpp`<br>`src/acfly_missions.cpp` | 无人机飞行航线与各任务默认参数 | 改航线或新增任务时修改 |
+| `src/main_controller.cpp` | 统一主控任务分发入口（`acfly_main`） | 新增任务名时修改 |
 
 ## 二、环境配置与运行
 
-### 1. 硬件与编译环境
+### 1. 硬件与依赖检查
 
-1. 串口连接：机载端串口（默认 `/dev/ttyS0`）交叉接 ACFly 飞控对应串口（`TX-RX`、`RX-TX`、`GND` 共地，3.3V TTL），波特率 `921600`，与地面站串口配置保持一致。
-2. 定位模块：室内飞行前确认光流或视觉定位（如 MicoVio / SLAM）已正常输出 `LOCAL_POSITION_NED`。MicoVio 的安装正方向在机头左侧，光流朝向因厂商而异，先手飞定点模式确认定位稳定，再运行程序。
-3. 串口权限与编译依赖（RK3566 Linux）：
-
+1. 串口连接：将机载板串口（默认 `/dev/ttyS0`）接 ACFly 飞控对应串口（`TX-RX`、`RX-TX`、`GND` 共地，3.3V TTL），波特率（默认 `921600`）与地面站串口配置保持一致。
+2. 定位模块：室内飞行前确认光流或视觉定位输出正常。
+   MicoVio 的安装正方向在机头左侧，光流朝向因厂商而异，可以先手飞定点模式确认定位稳定，再运行程序。
+3. 串口权限与编译依赖：
 ```bash
-# 将当前用户加入 dialout 组获取 /dev/ttyS0 权限（重新登录生效）
 sudo usermod -aG dialout "$USER"
-
-# 检查是否有其他进程或串口终端占用 /dev/ttyS0
 sudo fuser -v /dev/ttyS0 || true
-
-# 安装 C++17 编译工具链
 sudo apt update
 sudo apt install -y build-essential cmake ninja-build
 ```
-
-编译前确认工程目录下存在 MAVLink 2.0 C 头文件 `generated/mavlink/acfly/mavlink.h`，也可以在 CMake 配置时通过 `-DMAVLINK_DIR=...` 指定头文件路径。
+4. 准备 MAVLink 2.0 头文件：
+   确认工程目录下存在 `generated/mavlink/acfly/mavlink.h`，或编译时通过 `-DMAVLINK_DIR=...` 指定头文件路径。
 
 ### 2. 编译与启动程序
 
-进入 `control_code_cpp_real` 目录执行编译脚本：
+进入 `control_code_cpp_real` 目录执行编译与运行：
 
 ```bash
+# 第一步：编译工程
 cd ~/control_code_cpp_real
 chmod +x build.sh
 ./build.sh
-```
 
-编译完成后会在 `build/` 下生成 `acfly_main` 和 5 个独立可执行程序：
-
-```bash
-# 拆桨只读遥测诊断（不解锁、不发控制指令）
-./build/acfly_telemetry_check
-
-# 自动起降（起飞 1.0m，悬停 3.0s 后自动降落）
-./build/acfly_takeoff_land
-
-# 沿初始机头前飞 1.0m 后降落
-./build/acfly_forward_1m
-
-# 1m × 1m 平移方框（机头全程保持初始朝向）
-./build/acfly_square_flight
-
-# 1m × 1m 转向方框（0x05F8 闭环角速度原地转向 + 0x0DF8 锁航向直飞）
+# 第二步：启动程序（默认 1m × 1m 转向方框）
 ./build/acfly_square_flight_yaw
 ```
 
-统一主控 `acfly_main` 与独立程序支持相同的命令行选项：
+`build/` 下同时生成了以下程序，可按需直接运行（或通过 `./build/acfly_main --task <任务名>` 调用）：
 
 ```bash
-# 运行默认 1m × 1m 顺时针转向方框
-./build/acfly_main --task square_yaw
+./build/acfly_telemetry_check       # 拆桨只读遥测诊断（不解锁、不发控制指令）
+./build/acfly_takeoff_land          # 自动起降（起飞 1.0m，悬停 3.0s 后降落）
+./build/acfly_forward_1m            # 沿初始机头前飞 1.0m 后降落
+./build/acfly_square_flight         # 1m × 1m 平移方框（机头保持初始朝向）
+./build/acfly_square_flight_yaw     # 1m × 1m 转向方框（顶点原地转向 + 直飞）
+```
 
-# 自定义高度、边长、巡航速度和逆时针绕行方向
-./build/acfly_square_flight_yaw --alt 1.0 --side 1.2 --speed 0.30 --square-dir left
+需要临时修改参数时，直接通过命令行传入：
 
-# 回到原点 P0 后直接降落，不执行第 4 次回正转向
-./build/acfly_square_flight_yaw --no-final-turn
+```bash
+# 1. 修改起飞高度、航线边长、巡航速度
+./build/acfly_square_flight_yaw --alt 1.0 --side 1.2 --speed 0.30
 
-# 指定串口和波特率，或关闭 CSV 日志
-./build/acfly_square_flight_yaw --connect /dev/ttyUSB0 --baud 921600 --no-log
+# 2. 更改串口和波特率
+./build/acfly_square_flight_yaw --connect /dev/ttyUSB0 --baud 921600
 
-# 查看任意任务的全部可用参数
+# 3. 逆时针绕行，或回到原点后不执行第 4 次回正转向
+./build/acfly_square_flight_yaw --square-dir left --no-final-turn
+
+# 4. 关闭 CSV 日志 / 查看全部参数
+./build/acfly_square_flight_yaw --no-log
 ./build/acfly_square_flight_yaw --help
 ```
 
