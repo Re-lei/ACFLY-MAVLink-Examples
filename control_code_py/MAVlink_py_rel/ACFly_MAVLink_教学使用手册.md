@@ -4,7 +4,7 @@
 
 ## 一、文件说明
 
-`control_code` 目录下共有 4 个文件：
+`control_code` 目录：
 
 | 文件 | 可修改的配置内容 | 何时修改 |
 | :--- | :--- | :--- |
@@ -139,7 +139,7 @@ drone.turn_by(90)
 | `arrival.pos_tol_m` / `alt_tol_m` | `0.20` | 水平和高度到达容差（m） |
 | `arrival.yaw_tol_deg` | `5.0` | 转向到位角度容差（度） |
 
-### 2. 控制接口`AcflyFlightController` 
+### 2. 控制接口_`AcflyFlightController` 
 
 | 方法 | 参数 | 说明 |
 | :--- | :--- | :--- |
@@ -192,8 +192,6 @@ drone.turn_by(90)
 - 飞行过程中手持遥控器，出现异常直接切出 OFFBOARD 或拨动摇杆接管。
 
 ## 八、飞行日志说明
-
-每次运行默认在 `logs/` 下生成带时间戳的 CSV 文件（如 `logs/acfly_mission_demo_20261209_125500.csv`），排查问题时主要看以下字段：
 
 | 列名 | 含义 | 
 | :--- | :--- | 
