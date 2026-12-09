@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+logs/
+_generated_dialects/
+mavlink-gbp-release/
